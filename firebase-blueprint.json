@@ -1,0 +1,75 @@
+{
+  "entities": {
+    "CommanderProfile": {
+      "title": "CommanderProfile",
+      "description": "Authenticated commander profile and best battlefield defense record stored per Google account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in commander (immutable owner ID).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Commander display name from Google profile.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional Google profile avatar URL.",
+          "maxLength": 500
+        },
+        "bestEnemyKills": {
+          "type": "integer",
+          "description": "Highest recorded enemy eliminations."
+        },
+        "bestHospitalRescues": {
+          "type": "integer",
+          "description": "Highest recorded battlefield hospital rescues."
+        },
+        "bestNanjingPct": {
+          "type": "integer",
+          "description": "Highest recorded Nanjing City construction percentage (0-100)."
+        },
+        "lastOrder": {
+          "type": "string",
+          "description": "Most recently used army tactical order.",
+          "enum": ["patrol", "drill", "hold", "charge", "surge", "nanjing"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the commander profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the commander profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "photoURL",
+        "bestEnemyKills",
+        "bestHospitalRescues",
+        "bestNanjingPct",
+        "lastOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/CommanderProfile"
+      },
+      "description": "Owner-only commander profile and battle defense record keyed by Firebase Auth UID."
+    }
+  }
+}
