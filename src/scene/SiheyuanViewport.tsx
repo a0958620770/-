@@ -76,6 +76,7 @@ export interface SiheyuanViewportProps {
   chiangHoldFlag: boolean;
   chiangAiming: boolean;
   chiangFollowCam: boolean;
+  chiangInspectActive?: boolean;
   chiangDpad: { fwd: number; right: number };
   chiangFireNonce: number;
   chiangFireHeld: boolean;
@@ -141,7 +142,7 @@ export interface SiheyuanViewportProps {
   onChiangShot?: (weapon: ChiangWeaponType) => void;
   onMolotovBurst?: () => void;
   onChiangAimStateChange?: (aiming: boolean) => void;
-  onChiangCrosshairUpdate?: (info: { onEnemy: boolean; hitSeq: number; headshot: boolean }) => void;
+  onChiangCrosshairUpdate?: (info: { onEnemy: boolean; hitSeq: number; headshot: boolean; friendlyFireSeq?: number }) => void;
   onChiangPointerLockChange?: (locked: boolean) => void;
   onNearShoeShop?: (near: boolean) => void;
   onNearWeaponShop?: (near: boolean) => void;
@@ -198,6 +199,7 @@ export function SiheyuanViewport(props: SiheyuanViewportProps) {
     chiangHoldFlag,
     chiangAiming,
     chiangFollowCam,
+    chiangInspectActive = false,
     chiangDpad,
     chiangFireNonce,
     chiangFireHeld,
@@ -495,6 +497,11 @@ export function SiheyuanViewport(props: SiheyuanViewportProps) {
     }
     bridge.wakeRender();
   }, [bridge, chiangFollowCam]);
+
+  useEffect(() => {
+    bridge.chiangInspectActive = chiangInspectActive;
+    bridge.wakeRender();
+  }, [bridge, chiangInspectActive]);
 
   useEffect(() => {
     bridge.chiangDpad = chiangDpad;
@@ -887,7 +894,7 @@ export function SiheyuanViewport(props: SiheyuanViewportProps) {
           detonatePickMode ||
           friendlyArtAimMode ||
           navyAimMode ||
-          (chiangControlActive && chiangFirstPerson)
+          (chiangControlActive && chiangFirstPerson && !chiangInspectActive)
             ? 'cursor-crosshair'
             : 'cursor-grab active:cursor-grabbing'
         }`}

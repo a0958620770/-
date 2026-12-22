@@ -108,7 +108,7 @@ outgoingLight += uFlagSunColor * diffuseColor.rgb * clothRim * uFlagSunStrength 
 export interface SiheyuanMaterials {
   greyBrick: THREE.MeshLambertMaterial;
   courtyardFloor: THREE.MeshLambertMaterial;
-  flagstone: THREE.MeshLambertMaterial;
+  flagstone: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
   hutongGround: THREE.MeshLambertMaterial;
   plowedSoil: THREE.MeshLambertMaterial;
   fieldGrass: THREE.MeshLambertMaterial;
@@ -117,27 +117,27 @@ export interface SiheyuanMaterials {
   hayStraw: THREE.MeshLambertMaterial;
   stonePlinth: THREE.MeshLambertMaterial;
   carvedStone: THREE.MeshLambertMaterial;
-  roofTile: THREE.MeshLambertMaterial;
+  roofTile: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
   roofRidge: THREE.MeshLambertMaterial;
-  vermilionWood: THREE.MeshLambertMaterial;
+  vermilionWood: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
   darkTimber: THREE.MeshLambertMaterial;
   paintedBeam: THREE.MeshLambertMaterial;
   plaque: THREE.MeshLambertMaterial;
   yingbiMedallion: THREE.MeshLambertMaterial;
   latticeWindow: THREE.MeshLambertMaterial;
-  bronzeHardware: THREE.MeshPhongMaterial;
-  ceramicVat: THREE.MeshLambertMaterial;
+  bronzeHardware: THREE.MeshStandardMaterial | THREE.MeshPhongMaterial;
+  ceramicVat: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
   waterSurface: THREE.MeshPhongMaterial;
   treeBark: THREE.MeshLambertMaterial;
   foliageGreen: THREE.MeshLambertMaterial;
   foliageBlossom: THREE.MeshLambertMaterial;
   lanternSilk: THREE.MeshLambertMaterial;
-  lanternCapGold: THREE.MeshLambertMaterial;
+  lanternCapGold: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   contactShadow: THREE.MeshBasicMaterial;
   rawPineTimber: THREE.MeshLambertMaterial;
   bambooPole: THREE.MeshLambertMaterial;
   ropeLashing: THREE.MeshLambertMaterial;
-  steelBlade: THREE.MeshPhongMaterial;
+  steelBlade: THREE.MeshStandardMaterial | THREE.MeshPhongMaterial;
   skinTone: THREE.MeshLambertMaterial;
   clothIndigo: THREE.MeshLambertMaterial;
   clothOchre: THREE.MeshLambertMaterial;
@@ -155,13 +155,13 @@ export interface SiheyuanMaterials {
   oxMuzzle: THREE.MeshLambertMaterial;
   oxHorn: THREE.MeshLambertMaterial;
   oxHoof: THREE.MeshLambertMaterial;
-  deityGold: THREE.MeshLambertMaterial;
+  deityGold: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   incenseAsh: THREE.MeshLambertMaterial;
   chessBoard: THREE.MeshLambertMaterial;
   marketAwning: THREE.MeshLambertMaterial;
   marketBanner: THREE.MeshLambertMaterial;
-  porcelainWhite: THREE.MeshLambertMaterial;
-  jadeGreen: THREE.MeshLambertMaterial;
+  porcelainWhite: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
+  jadeGreen: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
   crimsonCloth: THREE.MeshLambertMaterial;
   hammerSicklePlaque: THREE.MeshLambertMaterial;
   communistFlag: THREE.MeshPhysicalMaterial;
@@ -202,9 +202,17 @@ export function createSiheyuanMaterials(
   );
 
   const flagstone = track(
-    new THREE.MeshLambertMaterial({
-      map: tex.flagstoneMap,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          map: tex.flagstoneMap,
+        })
+      : new THREE.MeshPhongMaterial({
+          map: tex.flagstoneMap,
+          bumpMap: tex.flagstoneBump,
+          bumpScale: 0.032,
+          specular: 0x3b444f,
+          shininess: 16,
+        }),
   );
 
   const hutongGround = track(
@@ -263,9 +271,17 @@ export function createSiheyuanMaterials(
   );
 
   const roofTile = track(
-    new THREE.MeshLambertMaterial({
-      map: tex.roofTileMap,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          map: tex.roofTileMap,
+        })
+      : new THREE.MeshPhongMaterial({
+          map: tex.roofTileMap,
+          bumpMap: tex.roofTileBump,
+          bumpScale: 0.055,
+          specular: 0x4b5866,
+          shininess: 22,
+        }),
   );
 
   const roofRidge = track(
@@ -275,9 +291,15 @@ export function createSiheyuanMaterials(
   );
 
   const vermilionWood = track(
-    new THREE.MeshLambertMaterial({
-      map: tex.woodRedMap,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          map: tex.woodRedMap,
+        })
+      : new THREE.MeshPhongMaterial({
+          map: tex.woodRedMap,
+          specular: 0x623b2e,
+          shininess: 48,
+        }),
   );
 
   const darkTimber = track(
@@ -314,17 +336,29 @@ export function createSiheyuanMaterials(
   );
 
   const bronzeHardware = track(
-    new THREE.MeshPhongMaterial({
-      color: 0xd9ad52,
-      specular: 0xffeba8,
-      shininess: 84,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshPhongMaterial({
+          color: 0xd9ad52,
+          specular: 0xffeba8,
+          shininess: 84,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xd4a44a,
+          metalness: 0.92,
+          roughness: 0.24,
+        }),
   );
 
   const ceramicVat = track(
-    new THREE.MeshLambertMaterial({
-      color: 0x264859,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          color: 0x264859,
+        })
+      : new THREE.MeshPhongMaterial({
+          color: 0x24485c,
+          specular: 0x8cc2d8,
+          shininess: 72,
+        }),
   );
 
   const waterSurface = track(
@@ -366,9 +400,15 @@ export function createSiheyuanMaterials(
   );
 
   const lanternCapGold = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xd8a845,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          color: 0xd8a845,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xd8a845,
+          metalness: 0.88,
+          roughness: 0.28,
+        }),
   );
 
   const contactShadow = track(
@@ -399,11 +439,17 @@ export function createSiheyuanMaterials(
   );
 
   const steelBlade = track(
-    new THREE.MeshPhongMaterial({
-      color: 0xc8d2dc,
-      specular: 0xffffff,
-      shininess: 98,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshPhongMaterial({
+          color: 0xc8d2dc,
+          specular: 0xffffff,
+          shininess: 98,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xd0d8e2,
+          metalness: 0.94,
+          roughness: 0.2,
+        }),
   );
 
   const skinTone = track(
@@ -520,11 +566,19 @@ export function createSiheyuanMaterials(
   );
 
   const deityGold = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xeab949,
-      emissive: new THREE.Color(0x4a2e06),
-      emissiveIntensity: 0.28,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          color: 0xeab949,
+          emissive: new THREE.Color(0x4a2e06),
+          emissiveIntensity: 0.28,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xefb948,
+          emissive: new THREE.Color(0x3a2204),
+          emissiveIntensity: 0.2,
+          metalness: 0.95,
+          roughness: 0.22,
+        }),
   );
 
   const incenseAsh = track(
@@ -554,15 +608,27 @@ export function createSiheyuanMaterials(
   );
 
   const porcelainWhite = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xf4f2ec,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          color: 0xf4f2ec,
+        })
+      : new THREE.MeshPhongMaterial({
+          color: 0xf6f3ec,
+          specular: 0xffffff,
+          shininess: 88,
+        }),
   );
 
   const jadeGreen = track(
-    new THREE.MeshLambertMaterial({
-      color: 0x629677,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshLambertMaterial({
+          color: 0x629677,
+        })
+      : new THREE.MeshPhongMaterial({
+          color: 0x5c9674,
+          specular: 0xbde8cf,
+          shininess: 68,
+        }),
   );
 
   const crimsonCloth = track(

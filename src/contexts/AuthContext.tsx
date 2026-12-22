@@ -132,15 +132,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signingIn = signingInProvider !== null;
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setEmailVerified(Boolean(firebaseUser?.emailVerified));
+    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
       setAuthReady(true);
-      if (!firebaseUser) {
-        setProfile(null);
-      }
-    });
-    return () => unsubscribe();
+      return;
+    }
+    try {
+      const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+        setUser(firebaseUser);
+        setEmailVerified(Boolean(firebaseUser?.emailVerified));
+        setAuthReady(true);
+        if (!firebaseUser) {
+          setProfile(null);
+        }
+      });
+      return () => unsubscribe();
+    } catch {
+      setAuthReady(true);
+    }
   }, []);
 
   // Attach Firestore profile listener ONLY when auth is ready and user is signed in

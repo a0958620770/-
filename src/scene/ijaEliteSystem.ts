@@ -12,6 +12,13 @@ import { CraftsmanRig, createCraftsman } from './constructionCrew';
 import { attachPatrolFlashlight } from './flashlightHelper';
 import { SiheyuanMaterials } from './materials';
 import { mergeStaticMeshesByMaterial, optimizeCraftsmanRig } from './meshOptimizer';
+import {
+  createEnemyRagdollState,
+  type EnemyRagdollState,
+  initEnemyRagdoll,
+  resetEnemyRagdoll,
+  stepEnemyRagdoll,
+} from './ragdollPhysics';
 
 export type IjaEnemyOrder = 'standby' | 'assault' | 'defense' | 'surge';
 export type IjaRole =
@@ -64,6 +71,7 @@ export interface IjaEliteCompanyHandle {
     dirX: number,
     dirZ: number,
     blastPower?: number,
+    isHeadshot?: boolean,
   ) => boolean;
   damageUnitsInRadius: (
     impactX: number,
@@ -280,7 +288,11 @@ interface IjaSoldierUnit {
   fallT: number;
   fallDir: number;
   fallRoll: number;
+  deathKind?: 'body' | 'headshot' | 'blast';
+  ragdoll?: EnemyRagdollState;
   hitFlinch: number;
+  staggerTimer?: number;
+  woundStage?: number;
   fireCooldown: number;
   burstLeft: number;
   muzzleFlashAge: number;
@@ -2048,6 +2060,16 @@ export function buildIjaEliteSystem(
     u.curYaw = Math.PI;
     u.rig.root.position.set(u.curX, u.curY, u.curZ);
     u.rig.root.rotation.set(0, Math.PI, 0);
+    u.deathKind = undefined;
+    u.staggerTimer = 0;
+    u.woundStage = 0;
+    if (u.ragdoll) {
+      resetEnemyRagdoll(u.ragdoll, u.rig, Math.PI);
+    } else {
+      u.rig.hips.position.y = 0.84;
+      u.rig.torso.rotation.x = 0;
+      u.rig.head.rotation.set(0, 0, 0);
+    }
     u.rig.root.visible = true;
     if (u.rig.root.children[0]) u.rig.root.children[0].visible = true;
   };
@@ -2058,6 +2080,7 @@ export function buildIjaEliteSystem(
     dirX: number,
     dirZ: number,
     blastPower = 0,
+    isHeadshot = false,
   ): boolean => {
     if (idx < 0 || idx >= soldiers.length) return false;
     const u = soldiers[idx];
@@ -2069,15 +2092,24 @@ export function buildIjaEliteSystem(
       : u.role.startsWith('italian_')
         ? 0.8
         : 0.85;
-    const effective = Math.max(4, dmg * armorMult);
+    const effective = isHeadshot ? 9999 : Math.max(4, dmg * armorMult);
     u.hp = Math.max(0, u.hp - effective);
     u.hitFlinch = 1.0;
 
-    if (u.hp > 0) return false;
+    if (u.hp > 0) {
+      u.woundStage = Math.min(3, (u.woundStage ?? 0) + 1);
+      u.staggerTimer = Math.max(u.staggerTimer ?? 0, 0.65 + u.woundStage * 0.22);
+      return false;
+    }
 
     u.alive = false;
     u.deathTimer = 0;
     u.fallT = 0;
+    const dKind = blastPower > 0 ? 'blast' : isHeadshot ? 'headshot' : 'body';
+    u.deathKind = dKind;
+    if (isHeadshot) {
+      u.fallDir = -1;
+    }
     releaseSoldierFromSiege(u, idx);
     if (u.muzzleMesh) u.muzzleMesh.visible = false;
     if (u.rig.root.children[0]) u.rig.root.children[0].visible = false;
@@ -2090,11 +2122,27 @@ export function buildIjaEliteSystem(
       u.velZ = nz * (3.4 + blastPower * 5.2);
       u.velY = 3.8 + blastPower * 4.2;
       u.curY = Math.max(u.curY, 0.25);
+    } else if (isHeadshot) {
+      u.velX = nx * 1.9;
+      u.velZ = nz * 1.9;
+      u.velY = 0;
     } else {
-      u.velX = nx * 1.4;
-      u.velZ = nz * 1.4;
+      u.velX = nx * 0.78;
+      u.velZ = nz * 0.78;
       u.velY = 0;
     }
+
+    if (!u.ragdoll) u.ragdoll = createEnemyRagdollState();
+    initEnemyRagdoll(
+      u.ragdoll,
+      u.rig,
+      u.curYaw,
+      nx,
+      nz,
+      dKind,
+      idx * 19.1 + u.curX * 2.3 + u.curZ * 1.7,
+      blastPower,
+    );
     return true;
   };
 
@@ -2379,7 +2427,9 @@ export function buildIjaEliteSystem(
 
       if (!u.alive) {
         u.deathTimer += dt;
-        u.fallT = Math.min(1, u.fallT + dt * 3.2);
+        const kind = u.deathKind ?? 'blast';
+        const fallSpeed = kind === 'headshot' ? 7.8 : kind === 'body' ? 0.78 : 3.2;
+        u.fallT = Math.min(1, u.fallT + dt * fallSpeed);
         if (u.curY > 0.02 || u.velY !== 0) {
           u.velY -= 14.5 * dt;
           u.curX += u.velX * dt;
@@ -2397,12 +2447,25 @@ export function buildIjaEliteSystem(
           u.velX *= Math.exp(-6 * dt);
           u.velZ *= Math.exp(-6 * dt);
         }
-        u.rig.root.position.set(u.curX, u.curY + (1 - u.fallT) * 0.05, u.curZ);
-        u.rig.root.rotation.set(
-          u.fallT * (Math.PI * 0.48) * u.fallDir,
-          u.curYaw,
-          u.fallT * u.fallRoll,
-        );
+        if (u.ragdoll && u.ragdoll.active) {
+          u.curYaw = stepEnemyRagdoll(
+            u.ragdoll,
+            u.rig,
+            dt,
+            u.curX,
+            u.curY,
+            u.curZ,
+            u.curYaw,
+          );
+        } else {
+          u.rig.hips.position.y = 0.84;
+          u.rig.root.position.set(u.curX, u.curY + (1 - u.fallT) * 0.05, u.curZ);
+          u.rig.root.rotation.set(
+            u.fallT * (Math.PI * 0.48) * u.fallDir,
+            u.curYaw,
+            u.fallT * u.fallRoll,
+          );
+        }
         if (u.muzzleMesh) u.muzzleMesh.visible = false;
         u.flashlightGroup.visible = false;
 
@@ -2418,8 +2481,11 @@ export function buildIjaEliteSystem(
         continue;
       }
 
+      if ((u.staggerTimer ?? 0) > 0) {
+        u.staggerTimer = Math.max(0, (u.staggerTimer ?? 0) - dt);
+      }
       if (u.hitFlinch > 0) {
-        u.hitFlinch = Math.max(0, u.hitFlinch - dt * 5.2);
+        u.hitFlinch = Math.max(0, u.hitFlinch - dt * 2.8);
       }
 
       // Compute tactical goal coordinates (3 wide pincer assault lanes across East, Center-East & West)
@@ -2626,7 +2692,8 @@ export function buildIjaEliteSystem(
               : u.role === 'rifle'
                 ? 4.05
                 : 3.35;
-        const speed = isCarryingLadder || u.siegeRole === 'climber' ? Math.max(baseSpeed, 5.2) : baseSpeed;
+        const woundMult = u.woundStage === 1 ? 0.68 : u.woundStage === 2 ? 0.42 : (u.woundStage ?? 0) >= 3 ? 0.18 : 1.0;
+        const speed = (isCarryingLadder || u.siegeRole === 'climber' ? Math.max(baseSpeed, 5.2) : baseSpeed) * woundMult;
         const step = Math.min(moveDist, speed * dt);
         u.curX += (dx / moveDist) * step;
         u.curZ += (dz / moveDist) * step;
@@ -2680,8 +2747,17 @@ export function buildIjaEliteSystem(
             u.moveBlend,
           );
 
+      const uWound = u.woundStage ?? 0;
+      const uStagger = (u.staggerTimer ?? 0) > 0 ? Math.min(1, (u.staggerTimer ?? 0) / 0.55) : 0;
+      const uWobble = uWound > 0 ? Math.sin(elapsedSec * (3.1 + uWound * 1.4) + u.phase) * (0.055 * uWound) : 0;
+      u.rig.hips.position.y = 0.84 - uWound * 0.085 - uStagger * 0.04;
       u.rig.root.position.set(u.curX, u.curY + bob, u.curZ);
-      u.rig.root.rotation.set(0, u.curYaw, 0);
+      u.rig.root.rotation.set(
+        -u.hitFlinch * 0.34 + uWound * 0.08,
+        u.curYaw,
+        uStagger * 0.11 + uWobble,
+      );
+      u.rig.head.rotation.x = -u.hitFlinch * 0.22 + uWound * 0.1;
 
       if (isClimbingRungs) {
         // Hand-over-hand & leg-stepping climbing animation along the inclined siege ladder!

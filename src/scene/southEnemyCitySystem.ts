@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CraftsmanRig, createCraftsman } from './constructionCrew';
 import { enhanceClothMaterial, SiheyuanMaterials } from './materials';
 import { createHoistedFlagGeometry, updateHoistedFlagWave } from './flagAnimation';
+import { createDestructibleFlag, createFlagScrapSystem, type DestructibleFlagInstance } from './flagDamage';
 import { mergeStaticMeshesByMaterial, optimizeCraftsmanRig } from './meshOptimizer';
 
 export const SOUTH_CITY_CENTER_X = -1.5;
@@ -218,6 +219,82 @@ export function buildSouthEnemyCity(
         side: THREE.DoubleSide,
       }),
     ),
+  );
+  // Historic Five-Color Manchukuo Flag (滿洲國五色旗): bright saffron yellow field + upper-left red/blue/white/black canton
+  const manchukuoFlagTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 156;
+    const ctx = c.getContext('2d')!;
+    // Saffron-gold main field
+    ctx.fillStyle = '#f2c21a';
+    ctx.fillRect(0, 0, 256, 156);
+    // Upper-left 4-stripe canton (top to bottom: red, blue, white, black)
+    const cw = 128;
+    const ch = 78;
+    const sh = ch / 4;
+    ctx.fillStyle = '#c8232c';
+    ctx.fillRect(0, 0, cw, sh);
+    ctx.fillStyle = '#1b4b9c';
+    ctx.fillRect(0, sh, cw, sh);
+    ctx.fillStyle = '#f5f4f0';
+    ctx.fillRect(0, sh * 2, cw, sh);
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(0, sh * 3, cw, sh);
+    // Subtle vertical cloth weave grain
+    ctx.strokeStyle = 'rgba(62, 42, 6, 0.055)';
+    ctx.lineWidth = 1;
+    for (let x = 14; x < 256; x += 4) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 156);
+      ctx.stroke();
+    }
+    // Crisp dark-gold cloth edge border
+    ctx.strokeStyle = 'rgba(90, 58, 8, 0.28)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, 252, 152);
+    // White hoist sleeve + brass grommets
+    ctx.fillStyle = '#e7dfd0';
+    ctx.fillRect(0, 0, 9, 156);
+    for (const gy of [22, 134]) {
+      ctx.fillStyle = '#8b6a21';
+      ctx.beginPath();
+      ctx.arc(4.5, gy, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ecd27a';
+      ctx.beginPath();
+      ctx.arc(4.5, gy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    localTextures.push(tex);
+    return tex;
+  })();
+  const manchukuoFlagMat = trackMat(
+    enhanceClothMaterial(
+      new THREE.MeshPhysicalMaterial({
+        map: manchukuoFlagTex,
+        normalMap: mats.kmtFlag.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: mats.kmtFlag.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        sheen: 0.62,
+        sheenRoughness: 0.68,
+        sheenColor: new THREE.Color(0xfff0b0),
+        side: THREE.DoubleSide,
+      }),
+    ),
+  );
+  const flagBrassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xd9b04a,
+      roughness: 0.34,
+      metalness: 0.82,
+    }),
   );
   const emberMat = trackMat(
     new THREE.MeshLambertMaterial({
@@ -923,13 +1000,130 @@ export function buildSouthEnemyCity(
 
   const warFlagCloth = createHoistedFlagGeometry(1.32, 0.78, 12, 7);
   trackGeo(warFlagCloth.geometry);
+  const warFlagDmg: DestructibleFlagInstance = createDestructibleFlag({
+    width: 256,
+    height: 160,
+    seed: 1.7,
+    sourceTexture: enemyFlagTex,
+    baseMaterial: enemyFlagMat,
+    scrapColors: [0x1e1b1d, 0xa61d24, 0xd4cab8, 0x3b1f18],
+    severity: 'heavy',
+  });
   const warFlagMesh = new THREE.Mesh(
     warFlagCloth.geometry,
-    enemyFlagMat,
+    warFlagDmg.material,
   );
   warFlagMesh.position.set(0.03, 3.6, 0);
   warFlagMesh.castShadow = true;
   flagAssembly.add(warFlagMesh);
+
+  // =========================================================================
+  // 5B. MANCHUKUO FIVE-COLOR FLAGS ATOP CITY WALLS, GATE TOWER & BASTIONS (城上滿洲五色旗)
+  // =========================================================================
+  interface WallFlagEntry {
+    assembly: THREE.Group;
+    cloth: ReturnType<typeof createHoistedFlagGeometry>;
+    mesh: THREE.Mesh;
+    dmg: DestructibleFlagInstance;
+    flagCenterOffsetY: number;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    phase: number;
+    anchorType: 'gateRoof' | 'northWall' | 'pavilion' | 'southCorner';
+    tiltSign: number;
+    pavIndex?: number;
+  }
+  const wallFlagSpecs: Array<{
+    x: number;
+    y: number;
+    z: number;
+    poleH: number;
+    flagW: number;
+    flagH: number;
+    phase: number;
+    anchorType: WallFlagEntry['anchorType'];
+    tiltSign: number;
+    pavIndex?: number;
+    hasSocketBase?: boolean;
+  }> = [
+    // Center Gatehouse Roof Ridge — giant flagship Five-Color Banner above "南 關 小 城"
+    { x: 0, y: 7.22, z: gateZ, poleH: 3.55, flagW: 2.38, flagH: 1.44, phase: 0.4, anchorType: 'gateRoof', tiltSign: -1, hasSocketBase: true },
+    // North Curtain Wall Wings — bold left & right flags flanking the gate tower
+    { x: -6.8, y: 3.74, z: gateZ - 0.14, poleH: 3.15, flagW: 1.82, flagH: 1.1, phase: 1.35, anchorType: 'northWall', tiltSign: -1, hasSocketBase: true },
+    { x: 6.8, y: 3.74, z: gateZ - 0.14, poleH: 3.15, flagW: 1.82, flagH: 1.1, phase: 2.25, anchorType: 'northWall', tiltSign: 1, hasSocketBase: true },
+    // Front NW & NE Corner Watch Pavilion Peaks
+    { x: -SOUTH_CITY_HALF_W, y: 7.22, z: gateZ, poleH: 2.85, flagW: 1.68, flagH: 1.02, phase: 3.1, anchorType: 'pavilion', tiltSign: -1, pavIndex: 0 },
+    { x: SOUTH_CITY_HALF_W, y: 7.22, z: gateZ, poleH: 2.85, flagW: 1.68, flagH: 1.02, phase: 4.05, anchorType: 'pavilion', tiltSign: 1, pavIndex: 1 },
+    // Rear SW & SE Corner Bastions (visible from flank & aerial angles)
+    { x: -SOUTH_CITY_HALF_W, y: 4.18, z: SOUTH_CITY_SOUTH_WALL_Z, poleH: 2.95, flagW: 1.65, flagH: 1.0, phase: 4.95, anchorType: 'southCorner', tiltSign: -1, hasSocketBase: true },
+    { x: SOUTH_CITY_HALF_W, y: 4.18, z: SOUTH_CITY_SOUTH_WALL_Z, poleH: 2.95, flagW: 1.65, flagH: 1.0, phase: 5.7, anchorType: 'southCorner', tiltSign: 1, hasSocketBase: true },
+  ];
+  const wallFlagFinialBallGeo = trackGeo(new THREE.SphereGeometry(0.068, 8, 6));
+  const wallFlagFinialTipGeo = trackGeo(new THREE.ConeGeometry(0.056, 0.22, 6));
+  const wallFlagSocketGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.15, 0.22, 8));
+  const flagScraps = createFlagScrapSystem(trackGeo, trackMat, 56);
+  group.add(flagScraps.mesh);
+  const manchuWallFlags: WallFlagEntry[] = wallFlagSpecs.map((spec, wfIdx) => {
+    const asm = new THREE.Group();
+    asm.position.set(spec.x, spec.y, spec.z);
+    group.add(asm);
+
+    if (spec.hasSocketBase) {
+      const sock = new THREE.Mesh(wallFlagSocketGeo, ironGateMat);
+      sock.position.set(0, 0.1, 0);
+      sock.castShadow = true;
+      asm.add(sock);
+    }
+
+    const pole = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.032, 0.044, spec.poleH, 7)),
+      cityDarkTimberMat,
+    );
+    pole.position.set(0, spec.poleH * 0.5, 0);
+    pole.castShadow = true;
+    asm.add(pole);
+
+    const fBall = new THREE.Mesh(wallFlagFinialBallGeo, flagBrassMat);
+    fBall.position.set(0, spec.poleH + 0.04, 0);
+    asm.add(fBall);
+
+    const fTip = new THREE.Mesh(wallFlagFinialTipGeo, flagBrassMat);
+    fTip.position.set(0, spec.poleH + 0.19, 0);
+    asm.add(fTip);
+
+    const dmg = createDestructibleFlag({
+      width: 256,
+      height: 156,
+      seed: 11.3 + wfIdx * 7.9,
+      sourceTexture: manchukuoFlagTex,
+      baseMaterial: manchukuoFlagMat,
+      scrapColors: [0xf2c21a, 0xc8232c, 0x1b4b9c, 0xf5f4f0, 0x1c1816],
+      severity: 'heavy',
+    });
+    const cloth = createHoistedFlagGeometry(spec.flagW, spec.flagH, 12, 7);
+    trackGeo(cloth.geometry);
+    const flagCenterOffsetY = spec.poleH - spec.flagH * 0.5 - 0.08;
+    const mesh = new THREE.Mesh(cloth.geometry, dmg.material);
+    mesh.position.set(0.034, flagCenterOffsetY, 0);
+    mesh.castShadow = true;
+    asm.add(mesh);
+
+    return {
+      assembly: asm,
+      cloth,
+      mesh,
+      dmg,
+      flagCenterOffsetY,
+      baseX: spec.x,
+      baseY: spec.y,
+      baseZ: spec.z,
+      phase: spec.phase,
+      anchorType: spec.anchorType,
+      tiltSign: spec.tiltSign,
+      pavIndex: spec.pavIndex,
+    };
+  });
 
   const propsGroup = new THREE.Group();
   group.add(propsGroup);
@@ -1418,6 +1612,40 @@ export function buildSouthEnemyCity(
     } else {
       fireSites[impactSeed % MAX_FIRE_SITES] = fireObj;
     }
+
+    // 8. Heavily shred, scorch & blast holes through nearby enemy city flags and scatter torn cloth scraps
+    const flagEffRange = Math.max(blastRadius + 7.5, 13.0);
+    const plazaDist = Math.hypot(cx - flagAssembly.position.x, cz - flagAssembly.position.z);
+    if (plazaDist <= flagEffRange) {
+      const w = Math.max(0.28, 1 - plazaDist / flagEffRange);
+      const added = warFlagDmg.applyBlastDamage(rawDamage * (isHeavy ? 2.6 : 1.65) * w);
+      if (added > 0.035) {
+        flagScraps.spawnBurst(
+          flagAssembly.position.x + 0.6,
+          flagAssembly.position.y + 3.6,
+          flagAssembly.position.z,
+          warFlagDmg.scrapColors,
+          isHeavy ? 12 : 7,
+        );
+      }
+    }
+    for (let wfIdx = 0; wfIdx < manchuWallFlags.length; wfIdx++) {
+      const wf = manchuWallFlags[wfIdx];
+      const fDist = Math.hypot(cx - wf.baseX, cz - wf.baseZ);
+      if (fDist <= flagEffRange) {
+        const w = Math.max(0.28, 1 - fDist / flagEffRange);
+        const added = wf.dmg.applyBlastDamage(rawDamage * (isHeavy ? 2.8 : 1.75) * w);
+        if (added > 0.03) {
+          flagScraps.spawnBurst(
+            wf.assembly.position.x + 0.85,
+            wf.assembly.position.y + wf.flagCenterOffsetY,
+            wf.assembly.position.z,
+            wf.dmg.scrapColors,
+            isHeavy ? 14 : 8,
+          );
+        }
+      }
+    }
   };
 
   const update = (elapsedSec: number, dt: number, isNightOrFog = false) => {
@@ -1476,6 +1704,11 @@ export function buildSouthEnemyCity(
       hidePool(ashDriftInst, MAX_ASH_DRIFT);
       hidePool(flameInst, MAX_FIRE_SITES);
       hidePool(smokeInst, MAX_SMOKE_PUFFS);
+      warFlagDmg.reset();
+      for (let wfIdx = 0; wfIdx < manchuWallFlags.length; wfIdx++) {
+        manchuWallFlags[wfIdx].dmg.reset();
+      }
+      flagScraps.clear();
     }
 
     // Smoothly fade craters & debris visibility as structures heal back up
@@ -1511,15 +1744,86 @@ export function buildSouthEnemyCity(
     }
 
     // Verlet cloth physics & damage-induced tilt on garrison standard flagpole
+    const flagMendRate = lastBombardAge > 2.5 ? 0.011 : 0.0012;
+    warFlagDmg.heal(flagMendRate * dt);
+    warFlagDmg.stepImpulse(dt);
+    const warDmgVal = warFlagDmg.getDamage();
+    const warImp = warFlagDmg.getRipImpulse();
     flagAssembly.rotation.set(avgDmg * 0.32, 0, -avgDmg * 0.44);
     updateHoistedFlagWave(warFlagMesh, warFlagCloth, elapsedSec, 0.3, {
       dt,
-      windSpeed: 5.8,
-      amplitude: 0.135,
-      swayAmp: 0.1,
-      droop: avgDmg * 0.3,
+      windSpeed: 5.8 + warDmgVal * 2.8 + warImp * 7.8,
+      amplitude: 0.135 + warDmgVal * 0.065 + warImp * 0.12,
+      swayAmp: 0.1 + warDmgVal * 0.06 + warImp * 0.1,
+      droop: Math.max(avgDmg * 0.34, warDmgVal * 0.44),
     });
-    warFlagMesh.rotation.z = -avgDmg * 0.24;
+    warFlagMesh.rotation.z = -avgDmg * 0.28 - warDmgVal * 0.18;
+
+    // Animate 7 Manchukuo Five-Color flags perched atop city walls, gate tower & corner bastions
+    const swWallDmg = sectorDamage.southWalls;
+    for (let wfIdx = 0; wfIdx < manchuWallFlags.length; wfIdx++) {
+      const wf = manchuWallFlags[wfIdx];
+      wf.dmg.heal(flagMendRate * dt);
+      wf.dmg.stepImpulse(dt);
+      const tearDmg = wf.dmg.getDamage();
+      const ripImp = wf.dmg.getRipImpulse();
+      let d = 0;
+      if (wf.anchorType === 'gateRoof') {
+        d = gateDmg;
+        if (gateDmg > 0.002) {
+          const rScaleY = gateTowerRoofGroup.scale.y;
+          wf.assembly.position.set(
+            gateTowerRoofGroup.position.x,
+            gateTowerRoofGroup.position.y + 1.14 * rScaleY,
+            gateTowerRoofGroup.position.z,
+          );
+          wf.assembly.rotation.set(gateDmg * 0.34, 0, -gateDmg * 0.38);
+        } else {
+          wf.assembly.position.set(wf.baseX, wf.baseY, wf.baseZ);
+          wf.assembly.rotation.set(0, 0, 0);
+        }
+      } else if (wf.anchorType === 'pavilion' && wf.pavIndex !== undefined) {
+        d = nwWallDmg;
+        const pt = frontPavilionTops[wf.pavIndex];
+        if (nwWallDmg > 0.002 && pt) {
+          wf.assembly.position.set(
+            wf.baseX,
+            pt.group.position.y + 2.97 * pt.group.scale.y,
+            wf.baseZ,
+          );
+          wf.assembly.rotation.set(nwWallDmg * 0.28, 0, pt.tiltSign * nwWallDmg * 0.34);
+        } else {
+          wf.assembly.position.set(wf.baseX, wf.baseY, wf.baseZ);
+          wf.assembly.rotation.set(0, 0, 0);
+        }
+      } else if (wf.anchorType === 'northWall') {
+        d = nwWallDmg;
+        if (nwWallDmg > 0.002) {
+          wf.assembly.position.set(wf.baseX, wf.baseY - nwWallDmg * 1.65, wf.baseZ);
+          wf.assembly.rotation.set(nwWallDmg * 0.16, 0, wf.tiltSign * nwWallDmg * 0.24);
+        } else {
+          wf.assembly.position.set(wf.baseX, wf.baseY, wf.baseZ);
+          wf.assembly.rotation.set(0, 0, 0);
+        }
+      } else {
+        d = swWallDmg;
+        if (swWallDmg > 0.002) {
+          wf.assembly.position.set(wf.baseX, wf.baseY - swWallDmg * 1.85, wf.baseZ);
+          wf.assembly.rotation.set(-swWallDmg * 0.18, 0, wf.tiltSign * swWallDmg * 0.26);
+        } else {
+          wf.assembly.position.set(wf.baseX, wf.baseY, wf.baseZ);
+          wf.assembly.rotation.set(0, 0, 0);
+        }
+      }
+      updateHoistedFlagWave(wf.mesh, wf.cloth, elapsedSec, wf.phase, {
+        dt,
+        windSpeed: 6.4 + tearDmg * 3.1 + ripImp * 8.4,
+        amplitude: 0.155 + tearDmg * 0.07 + ripImp * 0.13,
+        swayAmp: 0.11 + tearDmg * 0.065 + ripImp * 0.11,
+        droop: Math.max(d * 0.3, tearDmg * 0.42),
+      });
+    }
+    flagScraps.update(dt, elapsedSec);
 
     // Lantern & brazier flicker (dims as city collapses)
     const lanternFade = Math.max(0.18, 1 - avgDmg * 0.82);
@@ -1718,6 +2022,10 @@ export function buildSouthEnemyCity(
 
   const dispose = () => {
     localTextures.forEach((t) => t.dispose());
+    warFlagDmg.dispose();
+    for (let wfIdx = 0; wfIdx < manchuWallFlags.length; wfIdx++) {
+      manchuWallFlags[wfIdx].dmg.dispose();
+    }
   };
 
   return {
@@ -1778,6 +2086,9 @@ export function buildSouthEnemyCity(
     },
     syncDynamicMatrices: () => {
       flagAssembly.updateMatrixWorld(true);
+      for (let wfIdx = 0; wfIdx < manchuWallFlags.length; wfIdx++) {
+        manchuWallFlags[wfIdx].assembly.updateMatrixWorld(true);
+      }
       for (let e = 0; e < emberMeshes.length; e++) {
         emberMeshes[e].updateMatrixWorld(false);
       }

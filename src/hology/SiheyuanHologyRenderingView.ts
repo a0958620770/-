@@ -47,7 +47,7 @@ class ApplicationBootstrapView {
   csm = null;
   postProcessVolumes: unknown[] = [];
   postProcessSettings: Record<string, unknown> = {};
-  baseToneMapping = THREE.ACESFilmicToneMapping;
+  baseToneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
   baseToneMappingExposure = 1.06;
   lightVolume: Record<string, unknown> = {};
   lightProbeIntensity = 1;
@@ -150,9 +150,30 @@ class ApplicationBootstrapView {
     return {};
   }
   setWorldEnvironment(): void {}
+  setSceneSDFGISettings(_settings?: unknown): void {}
+  configureAmbientOcclusion(_enabled?: boolean, _options?: unknown): void {}
+  setBaseToneMapping(toneMapping?: THREE.ToneMapping | number, exposure = 1): void {
+    if (typeof toneMapping === 'number') this.baseToneMapping = toneMapping as THREE.ToneMapping;
+    this.baseToneMappingExposure = exposure;
+  }
+  getCamera(): THREE.Camera {
+    return this.camera;
+  }
+  getLightVolume(): Record<string, unknown> {
+    return this.lightVolume;
+  }
+  setLightVolume(volume: Record<string, unknown> = {}): void {
+    this.lightVolume = volume;
+  }
+  addWaterPostProcessVolume(): void {}
+  removeWaterPostProcessVolume(): void {}
+  addCluster(): void {}
   invalidateEnvironment(): void {}
   invalidateShadows(): void {}
   registerStaticSpatialObject(): () => void {
+    return () => {};
+  }
+  registerExperimentalStaticDrawSet(): () => void {
     return () => {};
   }
   refreshStaticSpatialObjects(): void {}
@@ -220,7 +241,7 @@ export class SiheyuanHologyRenderingView {
   csm = null;
   postProcessVolumes: unknown[] = [];
   postProcessSettings: Record<string, unknown> = {};
-  baseToneMapping = THREE.ACESFilmicToneMapping;
+  baseToneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
   baseToneMappingExposure = 1.06;
   lightVolume: Record<string, unknown> = {};
   lightProbeIntensity = 1;
@@ -286,7 +307,7 @@ export class SiheyuanHologyRenderingView {
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !this.disableHeavyAaAndShadows,
-      stencil: !this.disableHeavyAaAndShadows,
+      stencil: false,
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
@@ -294,12 +315,12 @@ export class SiheyuanHologyRenderingView {
     const nativeDpr = window.devicePixelRatio || 1;
     const initialDpr =
       this.isSoftwareGl
-        ? 0.6
+        ? 0.58
         : this.isLowEndIGpu
           ? 0.62
           : bridge.performanceMode
-            ? Math.min(nativeDpr, 0.85)
-            : Math.min(nativeDpr, 1.35);
+            ? Math.min(nativeDpr, 0.8)
+            : Math.min(nativeDpr, 1.0);
     renderer.setPixelRatio(initialDpr);
     this.currentDpr = initialDpr;
 
@@ -406,26 +427,26 @@ export class SiheyuanHologyRenderingView {
     const fast = this.bridge.performanceMode || this.isSoftwareGl || this.isLowEndIGpu;
     const nativeDpr = window.devicePixelRatio || 1;
     const baseDpr = this.isSoftwareGl
-      ? 0.65
+      ? 0.58
       : this.isLowEndIGpu
-        ? 0.72
+        ? 0.66
         : this.bridge.performanceMode
-          ? Math.min(nativeDpr, 0.9)
-          : Math.min(nativeDpr, this.shadowStaticOnly ? 1.15 : 1.35);
+          ? Math.min(nativeDpr, 0.82)
+          : Math.min(nativeDpr, this.shadowStaticOnly ? 0.92 : 1.0);
     const minDpr = this.isSoftwareGl
-      ? 0.48
+      ? 0.45
       : this.isLowEndIGpu
         ? 0.48
         : this.bridge.performanceMode
-          ? 0.68
-          : 0.85;
+          ? 0.62
+          : 0.72;
     const maxDpr = this.isSoftwareGl
-      ? 0.72
+      ? 0.68
       : this.isLowEndIGpu
-        ? 0.8
+        ? 0.75
         : this.bridge.performanceMode
-          ? 0.95
-          : 1.4;
+          ? 0.88
+          : 1.08;
     return { fast, baseDpr, minDpr, maxDpr };
   }
 
@@ -626,7 +647,7 @@ export class SiheyuanHologyRenderingView {
       }
     }
 
-    this.camera.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld(this.camera.children.length > 0);
 
     if (
       !this.isSoftwareGl &&
@@ -680,11 +701,32 @@ export class SiheyuanHologyRenderingView {
     return {};
   }
   setWorldEnvironment(): void {}
+  setSceneSDFGISettings(_settings?: unknown): void {}
+  configureAmbientOcclusion(_enabled?: boolean, _options?: unknown): void {}
+  setBaseToneMapping(toneMapping?: THREE.ToneMapping | number, exposure = 1): void {
+    if (typeof toneMapping === 'number') this.baseToneMapping = toneMapping as THREE.ToneMapping;
+    this.baseToneMappingExposure = exposure;
+  }
+  getCamera(): THREE.Camera {
+    return this.camera;
+  }
+  getLightVolume(): Record<string, unknown> {
+    return this.lightVolume;
+  }
+  setLightVolume(volume: Record<string, unknown> = {}): void {
+    this.lightVolume = volume;
+  }
+  addWaterPostProcessVolume(): void {}
+  removeWaterPostProcessVolume(): void {}
+  addCluster(): void {}
   invalidateEnvironment(): void {}
   invalidateShadows(): void {
     this.needsShadowRefresh = true;
   }
   registerStaticSpatialObject(): () => void {
+    return () => {};
+  }
+  registerExperimentalStaticDrawSet(): () => void {
     return () => {};
   }
   refreshStaticSpatialObjects(): void {}

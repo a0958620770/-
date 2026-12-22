@@ -85,6 +85,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { SiheyuanAudioEngine } from './audio/siheyuanAudio';
+import { buildZipBlob } from './utils/zipBuilder';
 import { CAMERA_PRESETS, CameraPresetId } from './scene/cameraPresets';
 import {
   FarmlandHarvestEvent,
@@ -213,9 +214,12 @@ export default function App() {
   const [mortarFireNonce, setMortarFireNonce] = useState<number>(0);
   const [chiangControlActive, setChiangControlActive] = useState<boolean>(false);
   const [chiangFirstPerson, setChiangFirstPerson] = useState<boolean>(true);
+  const [chiangInspectActive, setChiangInspectActive] = useState<boolean>(false);
   const [chiangWeapon, setChiangWeapon] = useState<ChiangWeaponType>('c96');
   const CHIANG_MAG_SIZES: Record<ChiangWeaponType, { max: number; reloadMs: number }> = {
     c96: { max: 10, reloadMs: 1250 },
+    deagle: { max: 7, reloadMs: 1450 },
+    benelli_m4: { max: 7, reloadMs: 1250 },
     ak47: { max: 30, reloadMs: 1650 },
     soviet_ak47: { max: 30, reloadMs: 1750 },
     sten: { max: 32, reloadMs: 1500 },
@@ -265,6 +269,9 @@ export default function App() {
   });
   const chiangHitTimerRef = useRef<number | null>(null);
   const lastChiangHitSeqRef = useRef<number>(0);
+  const [friendlyFireWarn, setFriendlyFireWarn] = useState<boolean>(false);
+  const friendlyFireTimerRef = useRef<number | null>(null);
+  const lastFriendlyFireSeqRef = useRef<number>(0);
   const [chiangFollowCam, setChiangFollowCam] = useState<boolean>(true);
   const [chiangDpad, setChiangDpad] = useState<{ fwd: number; right: number }>({
     fwd: 0,
@@ -476,10 +483,12 @@ export default function App() {
   const bestHonorDays = Math.max(persistedHonor.bestDefenseDays, defenseDays);
   const honorEvaluation = evaluateHonors(bestHonorKills, bestHonorDays, persistedHonor.unlockedIds);
   const [downloadingHtml, setDownloadingHtml] = useState<boolean>(false);
+  const [downloadingHtmlZip, setDownloadingHtmlZip] = useState<boolean>(false);
   const [downloadingExe, setDownloadingExe] = useState<boolean>(false);
   const [downloadingApk, setDownloadingApk] = useState<boolean>(false);
   const [downloadingPy, setDownloadingPy] = useState<boolean>(false);
   const [htmlModalOpen, setHtmlModalOpen] = useState<boolean>(false);
+  const [htmlZipDownloaded, setHtmlZipDownloaded] = useState<boolean>(false);
   const [exeModalOpen, setExeModalOpen] = useState<boolean>(false);
   const [exeDirectDownloaded, setExeDirectDownloaded] = useState<boolean>(false);
   const [apkModalOpen, setApkModalOpen] = useState<boolean>(false);
@@ -622,7 +631,11 @@ export default function App() {
 
   const handleChiangShot = useCallback(
     (weapon: ChiangWeaponType) => {
-      if (weapon === 'soviet_ak47') {
+      if (weapon === 'deagle') {
+        audioRef.current?.playDeagleShot();
+      } else if (weapon === 'benelli_m4') {
+        audioRef.current?.playBenelliM4Shot();
+      } else if (weapon === 'soviet_ak47') {
         audioRef.current?.playSovietAk47Shot();
       } else if (weapon === 'ak47') {
         audioRef.current?.playAk47Shot();
@@ -656,7 +669,7 @@ export default function App() {
   }, []);
 
   const handleChiangCrosshairUpdate = useCallback(
-    (info: { onEnemy: boolean; hitSeq: number; headshot: boolean }) => {
+    (info: { onEnemy: boolean; hitSeq: number; headshot: boolean; friendlyFireSeq?: number }) => {
       setChiangCrosshairOnEnemy(info.onEnemy);
       if (info.hitSeq > lastChiangHitSeqRef.current) {
         lastChiangHitSeqRef.current = info.hitSeq;
@@ -669,6 +682,18 @@ export default function App() {
           setChiangHitFlash({ active: false, headshot: false });
           chiangHitTimerRef.current = null;
         }, 170);
+      }
+      const ffSeq = info.friendlyFireSeq ?? 0;
+      if (ffSeq > lastFriendlyFireSeqRef.current) {
+        lastFriendlyFireSeqRef.current = ffSeq;
+        setFriendlyFireWarn(true);
+        if (friendlyFireTimerRef.current !== null) {
+          window.clearTimeout(friendlyFireTimerRef.current);
+        }
+        friendlyFireTimerRef.current = window.setTimeout(() => {
+          setFriendlyFireWarn(false);
+          friendlyFireTimerRef.current = null;
+        }, 1500);
       }
     },
     [],
@@ -721,11 +746,61 @@ export default function App() {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      setHtmlZipDownloaded(false);
       setHtmlModalOpen(true);
     } finally {
       setDownloadingHtml(false);
     }
   }, [downloadingHtml, getStandaloneHtmlBytes]);
+
+  const handleDownloadHtmlZip = useCallback(async () => {
+    if (downloadingHtmlZip) return;
+    setDownloadingHtmlZip(true);
+    try {
+      if (typeof window !== 'undefined' && window.location.protocol !== 'file:') {
+        try {
+          const res = await fetch('/Siheyuan3D_HTML.zip', { cache: 'no-store' });
+          if (res.ok) {
+            const ct = res.headers.get('content-type') || '';
+            if (!ct.includes('text/html')) {
+              const zipBlob = await res.blob();
+              if (zipBlob.size > 100_000) {
+                const url = URL.createObjectURL(zipBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'Siheyuan3D_HTML.zip';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                setHtmlZipDownloaded(true);
+                setHtmlModalOpen(true);
+                return;
+              }
+            }
+          }
+        } catch {
+          // Fall through to client-side ZIP pack fallback
+        }
+      }
+      const bytes = await getStandaloneHtmlBytes();
+      const zipBlob = buildZipBlob([
+        { name: 'Siheyuan3D.html', data: bytes },
+      ]);
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Siheyuan3D_HTML.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setHtmlZipDownloaded(true);
+      setHtmlModalOpen(true);
+    } finally {
+      setDownloadingHtmlZip(false);
+    }
+  }, [downloadingHtmlZip, getStandaloneHtmlBytes]);
 
   const handleIssueArmyOrder = useCallback((order: ArmyOrder) => {
     setArmyOrder(order);
@@ -1161,26 +1236,40 @@ export default function App() {
           }
           return next;
         });
+      } else if (e.key === 'Alt') {
+        if (!e.repeat) {
+          e.preventDefault();
+          setChiangInspectActive((prev) => {
+            const next = !prev;
+            if (next) setChiangFireHeld(false);
+            return next;
+          });
+          audioRef.current?.playUiClick();
+        }
       } else if (e.key === 'z' || e.key === 'Z') {
         const hasHuochong = ownedWeaponsRef.current.includes('huochong');
         setChiangWeapon((prev) =>
           prev === 'c96'
-            ? 'ak47'
-            : prev === 'ak47'
-              ? 'soviet_ak47'
-              : prev === 'soviet_ak47'
-                ? 'sten'
-                : prev === 'sten'
-                  ? 'glock18'
-                  : prev === 'glock18'
-                    ? 'ppsh'
-                    : prev === 'ppsh'
-                      ? 'mp40'
-                      : prev === 'mp40'
-                        ? 'type73'
-                        : prev === 'type73' && hasHuochong
-                          ? 'huochong'
-                          : 'c96',
+            ? 'deagle'
+            : prev === 'deagle'
+              ? 'benelli_m4'
+              : prev === 'benelli_m4'
+                ? 'ak47'
+                : prev === 'ak47'
+                  ? 'soviet_ak47'
+                  : prev === 'soviet_ak47'
+                    ? 'sten'
+                    : prev === 'sten'
+                      ? 'glock18'
+                      : prev === 'glock18'
+                        ? 'ppsh'
+                        : prev === 'ppsh'
+                          ? 'mp40'
+                          : prev === 'mp40'
+                            ? 'type73'
+                            : prev === 'type73' && hasHuochong
+                              ? 'huochong'
+                              : 'c96',
         );
         audioRef.current?.playUiClick();
       } else if (e.key === 'q' || e.key === 'Q') {
@@ -2049,6 +2138,7 @@ export default function App() {
         chiangHoldFlag={chiangHoldFlag}
         chiangAiming={chiangAiming}
         chiangFollowCam={chiangFollowCam}
+        chiangInspectActive={chiangInspectActive}
         chiangDpad={chiangDpad}
         chiangFireNonce={chiangFireNonce}
         chiangFireHeld={chiangFireHeld}
@@ -2137,7 +2227,7 @@ export default function App() {
       />
 
       {/* Chiang Kai-shek Precision Crosshair + ADS Sight + Hit Marker + Ammo (1st & 3rd Person!) */}
-      {chiangControlActive && (
+      {chiangControlActive && !chiangInspectActive && (
         <div
           aria-hidden="true"
           className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center"
@@ -2148,6 +2238,7 @@ export default function App() {
                 ? 'h-5 w-5'
                 : chiangWeapon === 'ak47' ||
                     chiangWeapon === 'soviet_ak47' ||
+                    chiangWeapon === 'benelli_m4' ||
                     chiangWeapon === 'huochong' ||
                     chiangWeapon === 'sten' ||
                     chiangWeapon === 'glock18' ||
@@ -2182,7 +2273,11 @@ export default function App() {
               className={`absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-[0_0_4px_rgba(0,0,0,0.95)] ${
                 chiangCrosshairOnEnemy
                   ? 'bg-red-500 scale-125'
-                  : chiangWeapon === 'soviet_ak47'
+                  : chiangWeapon === 'deagle'
+                    ? 'bg-slate-100'
+                    : chiangWeapon === 'benelli_m4'
+                      ? 'bg-orange-400'
+                      : chiangWeapon === 'soviet_ak47'
                     ? 'bg-rose-400'
                     : chiangWeapon === 'huochong'
                       ? 'bg-orange-400'
@@ -2222,13 +2317,22 @@ export default function App() {
               精準爆頭
             </span>
           )}
+          {friendlyFireWarn && (
+            <span className="mt-1 rounded bg-amber-950/85 px-2 py-0.5 font-mono-tech text-[10px] font-bold tracking-wider text-amber-300 ring-1 ring-amber-400/60 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+              誤傷友軍！請注意射界
+            </span>
+          )}
           <span
             className={`mt-2 font-mono-tech text-[10px] tracking-wider text-amber-200/95 bg-black/55 px-2 py-0.5 rounded whitespace-nowrap ${
               isCompactUi ? 'max-w-[85vw] truncate' : ''
             }`}
           >
-            {chiangWeapon === 'soviet_ak47'
-              ? '蘇聯 AK-47 完整版 7.62×39mm'
+            {chiangWeapon === 'deagle'
+              ? '沙漠之鷹 Mark XIX .50 AE'
+              : chiangWeapon === 'benelli_m4'
+                ? 'Benelli M4 Super 90 12GA（7顆鹿彈）'
+                : chiangWeapon === 'soviet_ak47'
+                ? '蘇聯 AK-47 完整版 7.62×39mm'
               : chiangWeapon === 'huochong'
                 ? '大明青銅火銃（爆散震擊）'
                 : chiangWeapon === 'ak47'
@@ -2619,7 +2723,23 @@ export default function App() {
                   />
                 </div>
 
-                <div className="grid grid-cols-4 gap-1 pt-1 border-t border-current/10">
+                <div className="grid grid-cols-5 gap-1 pt-1 border-t border-current/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileTopMenuOpen(false);
+                      void handleDownloadHtmlZip();
+                    }}
+                    disabled={downloadingHtmlZip}
+                    className={`flex items-center justify-center gap-0.5 rounded-md border px-1 py-1 text-[10px] font-medium cursor-pointer disabled:opacity-60 ${
+                      isNightTheme
+                        ? 'border-indigo-300/35 bg-indigo-400/14 text-indigo-200'
+                        : 'border-[#334155]/30 bg-[#334155]/10 text-[#1e293b]'
+                    }`}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>ZIP</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -2727,15 +2847,17 @@ export default function App() {
                 ·
               </span>
               <span className="hidden sm:inline">
-                {chiangControlActive
-                  ? chiangFirstPerson
-                    ? `第一人稱操控蔣中正（${chiangWeapon === 'soviet_ak47' ? '蘇聯 AK-47 完整版' : chiangWeapon === 'ak47' ? '大宇 K2' : chiangWeapon === 'ppsh' ? '波波沙衝鋒槍' : chiangWeapon === 'mp40' ? 'MP40 衝鋒槍' : chiangWeapon === 'type73' ? '73式 輕機槍' : chiangWeapon === 'sten' ? '斯登衝鋒槍' : chiangWeapon === 'glock18' ? '格洛克18' : chiangWeapon === 'huochong' ? '大明青銅火銃' : '駁殼槍'}）：WASD 移動 / Space 跳躍 / 左鍵開火 / 右鍵瞄準 / R 換彈 / Z 換槍 / E 颱風 / Q 舉劍號令`
-                    : `第三人稱操控蔣中正（${chiangWeapon === 'soviet_ak47' ? '蘇聯 AK-47 完整版' : chiangWeapon === 'ak47' ? '大宇 K2' : chiangWeapon === 'ppsh' ? '波波沙衝鋒槍' : chiangWeapon === 'mp40' ? 'MP40 衝鋒槍' : chiangWeapon === 'type73' ? '73式 輕機槍' : chiangWeapon === 'sten' ? '斯登衝鋒槍' : chiangWeapon === 'glock18' ? '格洛克18' : chiangWeapon === 'huochong' ? '大明青銅火銃' : '駁殼槍'}）：WASD 移動 / Space 跳躍 / 左鍵開火 / 右鍵瞄準 / R 換彈 / Z 換槍 / E 颱風 / Q 舉劍號令`
-                  : armyControlActive
-                    ? '正在操控全士兵：WASD 統率行軍 / 點地移動 / 自由切換開火或停火與隊形'
-                    : policeControlActive
-                      ? '正在操控警察連：WASD 帶隊巡防 / 點地部署 / 切換封鎖・護衛・尖刀陣與齊射'
-                      : 'WASD 移動 / 拖曳旋轉 / 滾輪縮放'}
+                {chiangInspectActive
+                  ? '檢視蔣中正中：拖曳旋轉 / 滾輪縮放 / 再按一次 Alt 返回檢視前'
+                  : chiangControlActive
+                    ? chiangFirstPerson
+                      ? `第一人稱操控蔣中正（${chiangWeapon === 'deagle' ? '沙漠之鷹 .50 AE' : chiangWeapon === 'benelli_m4' ? 'Benelli M4 12GA' : chiangWeapon === 'soviet_ak47' ? '蘇聯 AK-47 完整版' : chiangWeapon === 'ak47' ? '大宇 K2' : chiangWeapon === 'ppsh' ? '波波沙衝鋒槍' : chiangWeapon === 'mp40' ? 'MP40 衝鋒槍' : chiangWeapon === 'type73' ? '73式 輕機槍' : chiangWeapon === 'sten' ? '斯登衝鋒槍' : chiangWeapon === 'glock18' ? '格洛克18' : chiangWeapon === 'huochong' ? '大明青銅火銃' : '駁殼槍'}）：WASD 移動 / Space 跳躍 / 左鍵開火 / 右鍵瞄準 / R 換彈 / Z 換槍 / Alt 檢視蔣中正 / E 颱風 / Q 舉劍號令`
+                      : `第三人稱操控蔣中正（${chiangWeapon === 'deagle' ? '沙漠之鷹 .50 AE' : chiangWeapon === 'benelli_m4' ? 'Benelli M4 12GA' : chiangWeapon === 'soviet_ak47' ? '蘇聯 AK-47 完整版' : chiangWeapon === 'ak47' ? '大宇 K2' : chiangWeapon === 'ppsh' ? '波波沙衝鋒槍' : chiangWeapon === 'mp40' ? 'MP40 衝鋒槍' : chiangWeapon === 'type73' ? '73式 輕機槍' : chiangWeapon === 'sten' ? '斯登衝鋒槍' : chiangWeapon === 'glock18' ? '格洛克18' : chiangWeapon === 'huochong' ? '大明青銅火銃' : '駁殼槍'}）：WASD 移動 / Space 跳躍 / 左鍵開火 / 右鍵瞄準 / R 換彈 / Z 換槍 / Alt 檢視蔣中正 / E 颱風 / Q 舉劍號令`
+                    : armyControlActive
+                      ? '正在操控全士兵：WASD 統率行軍 / 點地移動 / 自由切換開火或停火與隊形'
+                      : policeControlActive
+                        ? '正在操控警察連：WASD 帶隊巡防 / 點地部署 / 切換封鎖・護衛・尖刀陣與齊射'
+                        : 'WASD 移動 / 拖曳旋轉 / 滾輪縮放 / Alt 檢視蔣中正'}
               </span>
             </div>
           </div>
@@ -2917,6 +3039,21 @@ export default function App() {
               role="group"
               aria-label="離線匯出與打包"
             >
+              <button
+                type="button"
+                onClick={() => void handleDownloadHtmlZip()}
+                disabled={downloadingHtmlZip}
+                title="一鍵下載壓縮包 Siheyuan3D_HTML.zip，內僅含單一檔案 Siheyuan3D.html，解壓縮後雙擊即可離線遊玩"
+                className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+                  isNightTheme
+                    ? 'border-indigo-300/35 bg-indigo-400/14 text-indigo-200 hover:bg-indigo-400/22'
+                    : 'border-[#334155]/30 bg-[#334155]/10 text-[#1e293b] hover:bg-[#334155]/16'
+                }`}
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{downloadingHtmlZip ? '打包中...' : 'HTML 壓縮包'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleDownloadHtml}
@@ -5559,11 +5696,51 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                setChiangWeapon('deagle');
+                audioRef.current?.playUiClick();
+              }}
+              aria-pressed={chiangWeapon === 'deagle'}
+              className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                chiangWeapon === 'deagle'
+                  ? isNightTheme
+                    ? 'border-slate-200/85 bg-slate-300/25 text-white'
+                    : 'border-slate-600/80 bg-slate-200 text-slate-900'
+                  : isNightTheme
+                    ? 'border-white/12 bg-white/5 opacity-75 hover:opacity-100'
+                    : 'border-[#1e1d1a]/15 bg-[#1e1d1a]/5 opacity-75 hover:opacity-100'
+              }`}
+            >
+              <span>沙漠之鷹 .50</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setChiangWeapon('benelli_m4');
+                audioRef.current?.playUiClick();
+              }}
+              aria-pressed={chiangWeapon === 'benelli_m4'}
+              className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                chiangWeapon === 'benelli_m4'
+                  ? isNightTheme
+                    ? 'border-orange-400/85 bg-orange-600/30 text-orange-100'
+                    : 'border-orange-700/80 bg-orange-500/20 text-orange-950'
+                  : isNightTheme
+                    ? 'border-white/12 bg-white/5 opacity-75 hover:opacity-100'
+                    : 'border-[#1e1d1a]/15 bg-[#1e1d1a]/5 opacity-75 hover:opacity-100'
+              }`}
+            >
+              <span>Benelli M4</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 setChiangWeapon('soviet_ak47');
                 audioRef.current?.playUiClick();
               }}
               aria-pressed={chiangWeapon === 'soviet_ak47'}
-              className={`col-span-2 rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+              className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1 ${
                 chiangWeapon === 'soviet_ak47'
                   ? isNightTheme
                     ? 'border-rose-400/80 bg-rose-700/35 text-rose-100'
@@ -5573,7 +5750,7 @@ export default function App() {
                     : 'border-[#1e1d1a]/15 bg-[#1e1d1a]/5 opacity-75 hover:opacity-100'
               }`}
             >
-              <span>蘇聯 AK-47 完整版（7.62mm）</span>
+              <span>蘇聯 AK-47</span>
             </button>
 
             <button
@@ -5677,122 +5854,8 @@ export default function App() {
             </button>
           </div>
 
-          {/* Ability Buttons: Hold-to-Fire Weapon, Saber Rally, Artillery Strike */}
+          {/* Ability Buttons: Saber Rally, Artillery Strike */}
           <div className="mt-2 grid grid-cols-1 gap-1.5">
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                setChiangFireHeld(true);
-              }}
-              onPointerUp={() => setChiangFireHeld(false)}
-              onPointerLeave={() => setChiangFireHeld(false)}
-              onPointerCancel={() => setChiangFireHeld(false)}
-              aria-pressed={chiangFireHeld}
-              className={`rounded-lg text-white font-semibold py-1.5 px-2.5 transition-colors cursor-pointer select-none flex items-center justify-between ${
-                chiangFireHeld
-                  ? 'bg-[#d92b24] ring-2 ring-amber-300/80'
-                  : chiangWeapon === 'soviet_ak47'
-                    ? 'bg-[#8f1d18] hover:bg-[#ad231d]'
-                    : chiangWeapon === 'huochong'
-                      ? 'bg-[#b34410] hover:bg-[#cc4f14]'
-                      : chiangWeapon === 'ak47'
-                        ? 'bg-[#b3241d] hover:bg-[#cc2b23]'
-                        : chiangWeapon === 'ppsh'
-                          ? 'bg-[#b35312] hover:bg-[#c95e15]'
-                          : chiangWeapon === 'mp40'
-                            ? 'bg-slate-700 hover:bg-slate-600'
-                            : chiangWeapon === 'type73'
-                              ? 'bg-amber-700 hover:bg-amber-600'
-                              : chiangWeapon === 'sten'
-                                ? 'bg-sky-700 hover:bg-sky-600'
-                                : chiangWeapon === 'glock18'
-                                  ? 'bg-emerald-700 hover:bg-emerald-600'
-                                  : 'bg-[#9e2622] hover:bg-[#b82d28]'
-              }`}
-            >
-              <span>
-                {chiangFireHeld
-                  ? chiangWeapon === 'soviet_ak47'
-                    ? '蘇聯 AK-47 掃射中（放開停火）'
-                    : chiangWeapon === 'huochong'
-                      ? '青銅火銃轟擊中（放開停火）'
-                      : chiangWeapon === 'ak47'
-                        ? '大宇 K2 掃射中（放開停火）'
-                        : chiangWeapon === 'ppsh'
-                          ? '波波沙-41 彈鼓掃射中（放開停火）'
-                          : chiangWeapon === 'mp40'
-                            ? 'MP40 衝鋒槍連射中（放開停火）'
-                            : chiangWeapon === 'type73'
-                              ? '73式 輕機槍壓制掃射中（放開停火）'
-                              : chiangWeapon === 'sten'
-                                ? '斯登衝鋒槍連射中（放開停火）'
-                                : chiangWeapon === 'glock18'
-                                  ? '格洛克18 極速連射中（放開停火）'
-                                  : '駁殼槍開火中（放開停火）'
-                  : chiangWeapon === 'soviet_ak47'
-                    ? '按住蘇聯 AK-47 連發掃射'
-                    : chiangWeapon === 'huochong'
-                      ? '按住青銅火銃爆散轟擊'
-                      : chiangWeapon === 'ak47'
-                        ? '按住大宇 K2 連發掃射'
-                        : chiangWeapon === 'ppsh'
-                          ? '按住波波沙衝鋒槍極速掃射'
-                          : chiangWeapon === 'mp40'
-                            ? '按住 MP40 衝鋒槍連續掃射'
-                            : chiangWeapon === 'type73'
-                              ? '按住 73式 輕機槍重火力掃射'
-                              : chiangWeapon === 'sten'
-                                ? '按住斯登衝鋒槍極速掃射'
-                                : chiangWeapon === 'glock18'
-                                  ? '按住格洛克18 全自動連射'
-                                  : '按住駁殼槍連續射擊'}
-              </span>
-              <span className="font-mono-tech opacity-85">按住 J</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setChiangJumpNonce((n) => n + 1);
-                audioRef.current?.playUiClick();
-              }}
-              className={`rounded-lg border px-2.5 py-1.5 font-semibold transition-colors cursor-pointer flex items-center justify-between ${
-                isNightTheme
-                  ? 'border-white/15 bg-white/8 hover:bg-white/15 text-stone-100'
-                  : 'border-[#1e1d1a]/15 bg-[#1e1d1a]/6 hover:bg-[#1e1d1a]/12 text-[#1e1d1a]'
-              }`}
-            >
-              <span>起跳越障</span>
-              <span className="font-mono-tech opacity-75">Space</span>
-            </button>
-
-            {chiangFirstPerson && (
-              <button
-                type="button"
-                onClick={() => {
-                  setChiangAiming((v) => !v);
-                  audioRef.current?.playUiClick();
-                }}
-                aria-pressed={chiangAdsActive}
-                className={`rounded-lg border px-2.5 py-1.5 font-semibold transition-colors cursor-pointer flex items-center justify-between ${
-                  chiangAdsActive
-                    ? isNightTheme
-                      ? 'border-amber-400 bg-amber-500/30 text-amber-100'
-                      : 'border-[#8f3808] bg-[#8f3808] text-white'
-                    : isNightTheme
-                      ? 'border-white/15 bg-white/8 hover:bg-white/14'
-                      : 'border-[#1e1d1a]/15 bg-[#1e1d1a]/6 hover:bg-[#1e1d1a]/12'
-                }`}
-              >
-                <span className="flex items-center gap-1.5">
-                  <Crosshair className="h-3.5 w-3.5" />
-                  <span>{chiangAdsActive ? '精準瞄準：開鏡中' : '切換精準瞄準'}</span>
-                </span>
-                <span className="font-mono-tech text-[10px] opacity-80">按住右鍵</span>
-              </button>
-            )}
-
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -6730,10 +6793,18 @@ export default function App() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="html-modal-title" className="font-display-serif text-lg font-bold">
-                  離線獨立 HTML 檔已開始下載
+                  {htmlZipDownloaded ? '離線 HTML 壓縮包已開始下載' : '離線獨立 HTML 檔已開始下載'}
                 </h2>
                 <p className={`mt-1 text-xs leading-relaxed ${mutedTextClass}`}>
-                  已直接下載離線獨立網頁檔 <span className="font-mono-tech font-medium">Siheyuan3D.html</span>，電腦或手機點擊即可離線開啟執行完整 3D 場景。
+                  {htmlZipDownloaded ? (
+                    <>
+                      已開始下載壓縮包 <span className="font-mono-tech font-medium">Siheyuan3D_HTML.zip</span>，內僅含單一檔案 <span className="font-mono-tech font-medium">Siheyuan3D.html</span>，解壓縮後雙擊即可直接遊玩。
+                    </>
+                  ) : (
+                    <>
+                      已直接下載離線獨立網頁檔 <span className="font-mono-tech font-medium">Siheyuan3D.html</span>，電腦或手機點擊即可離線開啟執行完整 3D 場景。
+                    </>
+                  )}
                 </p>
               </div>
               <button
@@ -6752,7 +6823,11 @@ export default function App() {
               <div>
                 <p className="font-semibold">離線開啟步驟</p>
                 <ol className={`mt-1 list-decimal pl-4 space-y-1 ${mutedTextClass}`}>
-                  <li>在瀏覽器「下載內容」或「檔案管理」中點擊 <span className="font-mono-tech font-medium">Siheyuan3D.html</span>。</li>
+                  {htmlZipDownloaded ? (
+                    <li>先解壓縮 <span className="font-mono-tech font-medium">Siheyuan3D_HTML.zip</span>，再雙擊資料夾內的 <span className="font-mono-tech font-medium">Siheyuan3D.html</span>。</li>
+                  ) : (
+                    <li>在瀏覽器「下載內容」或「檔案管理」中點擊 <span className="font-mono-tech font-medium">Siheyuan3D.html</span>。</li>
+                  )}
                   <li>直接使用 Chrome、Edge、Safari 或手機瀏覽器開啟，免安裝、免啟動伺服器。</li>
                   <li>檔案已內嵌完整 3D 場景與所有功能，免連網即可離線流暢遊玩。</li>
                 </ol>

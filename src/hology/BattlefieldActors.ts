@@ -108,6 +108,7 @@ const _chiangCrosshairScratch = {
   onEnemy: false,
   hitSeq: 0,
   headshot: false,
+  friendlyFireSeq: 0,
 };
 
 /**
@@ -577,12 +578,27 @@ export class CommanderViewActor extends BaseActor {
   private fpAimReported = false;
   private lastCrosshairOnEnemy = false;
   private lastCrosshairHitSeq = 0;
+  private lastCrosshairFfSeq = 0;
   private lastNearShoeShop = false;
   private lastNearWeaponShop = false;
   private fpReloadProgress = 0;
   private fpReloadPrev = false;
   private lastFpResetNonce = 0;
   private chiangSpaceJumpCount = 0;
+  private inspectActivePrev = false;
+  private inspectTransitioning = false;
+  private inspectReturning = false;
+  private readonly savedInspectPos = new THREE.Vector3();
+  private readonly savedInspectTarget = new THREE.Vector3();
+  private savedInspectFov = 56;
+  private savedInspectControlsEnabled = true;
+  private readonly inspectGoalPos = new THREE.Vector3();
+  private readonly inspectGoalTarget = new THREE.Vector3();
+  private inspectGoalFov = 42;
+  private lastInspectChiangX = 0;
+  private lastInspectChiangY = 0;
+  private lastInspectChiangZ = 0;
+  private inspectHasChiangAnchor = false;
 
   private mainDoorTargets: THREE.Object3D[] = [];
   private destructibleBuildings: DestructibleBuildingTarget[] = [];
@@ -640,6 +656,7 @@ export class CommanderViewActor extends BaseActor {
 
   private bindInputListeners(canvas: HTMLCanvasElement): void {
     const requestFpPointerLock = () => {
+      if (this.bridge.chiangInspectActive) return;
       if (document.pointerLockElement === canvas) return;
       try {
         const res = canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
@@ -656,7 +673,7 @@ export class CommanderViewActor extends BaseActor {
       this.bridge.wakeRender();
     };
     const handleCanvasContextMenu = (e: MouseEvent) => {
-      if (this.bridge.chiangControlActive) {
+      if (this.bridge.chiangControlActive && !this.bridge.chiangInspectActive) {
         e.preventDefault();
       }
     };
@@ -673,7 +690,7 @@ export class CommanderViewActor extends BaseActor {
       if (leftHeld || rightHeld) this.bridge.wakeRender();
     };
     const handleCanvasMouseDown = (e: MouseEvent) => {
-      if (!this.bridge.chiangControlActive) return;
+      if (!this.bridge.chiangControlActive || this.bridge.chiangInspectActive) return;
       if (e.button === 0 || e.button === 2) {
         if (e.button === 2) e.preventDefault();
         if (e.button === 0) this.fpMouseFireHeld = true;
@@ -697,7 +714,7 @@ export class CommanderViewActor extends BaseActor {
     const handlePointerDown = (e: PointerEvent) => {
       this.downX = e.clientX;
       this.downY = e.clientY;
-      if (this.bridge.chiangControlActive) {
+      if (this.bridge.chiangControlActive && !this.bridge.chiangInspectActive) {
         if (e.pointerType === 'mouse') {
           if (e.button === 2) e.preventDefault();
           if (typeof e.buttons === 'number' && e.buttons !== 0) {
@@ -717,7 +734,7 @@ export class CommanderViewActor extends BaseActor {
       }
     };
     const handleWindowPointerMove = (e: PointerEvent) => {
-      if (!this.bridge.chiangControlActive) {
+      if (!this.bridge.chiangControlActive || this.bridge.chiangInspectActive) {
         this.fpDragging = false;
         this.fpMouseFireHeld = false;
         this.fpMouseAimHeld = false;
@@ -824,6 +841,9 @@ export class CommanderViewActor extends BaseActor {
           this.fpMouseFireHeld = false;
         }
         if (e.button === 2) this.fpMouseAimHeld = false;
+      }
+      if (this.bridge.chiangInspectActive) {
+        return;
       }
       if (this.bridge.chiangControlActive && this.bridge.chiangFirstPerson) {
         if (e.pointerType !== 'mouse' && e.button === 0) {
@@ -970,6 +990,8 @@ export class CommanderViewActor extends BaseActor {
 
     const handleOrbitStart = () => {
       this.bridge.cameraTransition.active = false;
+      this.inspectTransitioning = false;
+      this.inspectReturning = false;
       this.bridge.callbacks.onUserOrbitStart?.();
       this.bridge.wakeRender();
     };
@@ -1052,17 +1074,21 @@ export class CommanderViewActor extends BaseActor {
   }
 
   onUpdate(delta: number): void {
-    const isChiangShooter = this.bridge.chiangControlActive;
+    const isChiangControl = this.bridge.chiangControlActive;
+    const isChiangInspect = this.bridge.chiangInspectActive;
+    const isChiangShooter = isChiangControl && !isChiangInspect;
     const isChiangFp = isChiangShooter && this.bridge.chiangFirstPerson;
     const canvas = this.view.renderer.domElement;
 
-    if (isChiangShooter !== this.fpActivePrev) {
-      this.fpActivePrev = isChiangShooter;
-      if (isChiangShooter) {
+    if (isChiangControl !== this.fpActivePrev) {
+      this.fpActivePrev = isChiangControl;
+      if (isChiangControl) {
         this.savedOrbitPos.copy(this.camera.position);
         this.savedOrbitTarget.copy(this.controls.target);
         this.bridge.cameraTransition.active = false;
-        this.controls.enabled = false;
+        if (!isChiangInspect) {
+          this.controls.enabled = false;
+        }
         if (this.sentryRef) {
           this.sentryRef.getChiangPose(_chiangPoseScratch);
           this.fpYaw = _chiangPoseScratch.yaw;
@@ -1094,13 +1120,86 @@ export class CommanderViewActor extends BaseActor {
           });
         }
         this.controls.enabled = true;
-        if (Math.abs(this.camera.fov - this.baseFov) > 0.05) {
-          this.camera.fov = this.baseFov;
-          this.camera.updateProjectionMatrix();
+        if (!isChiangInspect) {
+          if (Math.abs(this.camera.fov - this.baseFov) > 0.05) {
+            this.camera.fov = this.baseFov;
+            this.camera.updateProjectionMatrix();
+          }
+          this.camera.position.copy(this.savedOrbitPos);
+          this.controls.target.copy(this.savedOrbitTarget);
+          this.controls.update();
         }
-        this.camera.position.copy(this.savedOrbitPos);
-        this.controls.target.copy(this.savedOrbitTarget);
-        this.controls.update();
+      }
+    }
+
+    if (isChiangInspect !== this.inspectActivePrev) {
+      this.inspectActivePrev = isChiangInspect;
+      if (isChiangInspect) {
+        this.savedInspectPos.copy(this.camera.position);
+        this.savedInspectTarget.copy(this.controls.target);
+        this.savedInspectFov = this.camera.fov;
+        this.savedInspectControlsEnabled = this.controls.enabled;
+        this.bridge.cameraTransition.active = false;
+        this.inspectReturning = false;
+        this.fpDragging = false;
+        this.fpMouseFireHeld = false;
+        this.fpMouseAimHeld = false;
+        this.fpCursorInit = false;
+        this.fpCursorOverCanvas = false;
+        if (document.pointerLockElement === canvas) {
+          document.exitPointerLock?.();
+        }
+        if (this.fpAimReported) {
+          this.fpAimReported = false;
+          this.bridge.callbacks.onChiangAimStateChange?.(false);
+        }
+        if (this.lastCrosshairOnEnemy) {
+          this.lastCrosshairOnEnemy = false;
+          this.bridge.callbacks.onChiangCrosshairUpdate?.({
+            onEnemy: false,
+            hitSeq: this.lastCrosshairHitSeq,
+            headshot: false,
+          });
+        }
+        this.controls.enabled = true;
+        this.controls.minDistance = 1.15;
+        if (this.sentryRef) {
+          this.sentryRef.getChiangPose(_chiangPoseScratch);
+          const cy = _chiangPoseScratch.yaw;
+          const fwdX = Math.sin(cy);
+          const fwdZ = Math.cos(cy);
+          const rightX = -Math.cos(cy);
+          const rightZ = Math.sin(cy);
+          this.inspectGoalTarget.set(
+            _chiangPoseScratch.x,
+            _chiangPoseScratch.y + 1.18,
+            _chiangPoseScratch.z,
+          );
+          this.inspectGoalPos.set(
+            _chiangPoseScratch.x + fwdX * 2.55 + rightX * 0.85,
+            _chiangPoseScratch.y + 1.56,
+            _chiangPoseScratch.z + fwdZ * 2.55 + rightZ * 0.85,
+          );
+          this.lastInspectChiangX = _chiangPoseScratch.x;
+          this.lastInspectChiangY = _chiangPoseScratch.y;
+          this.lastInspectChiangZ = _chiangPoseScratch.z;
+          this.inspectHasChiangAnchor = true;
+          this.inspectTransitioning = true;
+        }
+      } else {
+        this.inspectTransitioning = false;
+        this.inspectHasChiangAnchor = false;
+        this.controls.minDistance = 2.2;
+        if (isChiangControl) {
+          // Returning straight to active Chiang shooter camera (preserves exact fpYaw/fpPitch & 1P/3P state!)
+          this.inspectReturning = false;
+          this.controls.enabled = false;
+          this.camera.fov = this.savedInspectFov;
+          this.camera.updateProjectionMatrix();
+        } else {
+          this.controls.enabled = true;
+          this.inspectReturning = true;
+        }
       }
     }
 
@@ -1111,7 +1210,12 @@ export class CommanderViewActor extends BaseActor {
     }
 
     this.animatingCam = false;
-    if (this.bridge.cameraTransition.active && !isChiangShooter) {
+    if (
+      this.bridge.cameraTransition.active &&
+      !isChiangControl &&
+      !isChiangInspect &&
+      !this.inspectReturning
+    ) {
       const preset =
         CAMERA_PRESETS.find((p) => p.id === this.bridge.cameraTransition.presetId) ??
         CAMERA_PRESETS[0];
@@ -1315,7 +1419,8 @@ export class CommanderViewActor extends BaseActor {
   }
 
   onLateUpdate(delta: number): void {
-    const isChiangShooter = this.bridge.chiangControlActive;
+    const isChiangInspect = this.bridge.chiangInspectActive;
+    const isChiangShooter = this.bridge.chiangControlActive && !isChiangInspect;
     const isChiangFp = isChiangShooter && this.bridge.chiangFirstPerson;
     const isChiangAiming = isChiangShooter && (this.fpMouseAimHeld || this.bridge.chiangAiming);
 
@@ -1330,16 +1435,20 @@ export class CommanderViewActor extends BaseActor {
         this.bridge.callbacks.onNearWeaponShop?.(this.lastNearWeaponShop);
       }
       this.sentryRef.getChiangCrosshairState(_chiangCrosshairScratch);
+      const nextFfSeq = _chiangCrosshairScratch.friendlyFireSeq ?? 0;
       if (
         _chiangCrosshairScratch.onEnemy !== this.lastCrosshairOnEnemy ||
-        _chiangCrosshairScratch.hitSeq !== this.lastCrosshairHitSeq
+        _chiangCrosshairScratch.hitSeq !== this.lastCrosshairHitSeq ||
+        nextFfSeq !== this.lastCrosshairFfSeq
       ) {
         this.lastCrosshairOnEnemy = _chiangCrosshairScratch.onEnemy;
         this.lastCrosshairHitSeq = _chiangCrosshairScratch.hitSeq;
+        this.lastCrosshairFfSeq = nextFfSeq;
         this.bridge.callbacks.onChiangCrosshairUpdate?.({
           onEnemy: _chiangCrosshairScratch.onEnemy,
           hitSeq: _chiangCrosshairScratch.hitSeq,
           headshot: _chiangCrosshairScratch.headshot,
+          friendlyFireSeq: nextFfSeq,
         });
       }
 
@@ -1354,97 +1463,117 @@ export class CommanderViewActor extends BaseActor {
         const pKick =
           (wpn === 'huochong'
             ? 0.068
-            : wpn === 'soviet_ak47'
-              ? 0.036
-              : wpn === 'type73'
-                ? 0.03
-                : wpn === 'ak47'
-                  ? 0.026
-                  : wpn === 'c96'
-                    ? 0.032
-                    : wpn === 'glock18'
-                      ? 0.021
-                      : wpn === 'ppsh'
-                        ? 0.013
-                        : wpn === 'mp40'
-                          ? 0.0155
-                          : 0.019) *
+            : wpn === 'benelli_m4'
+              ? 0.062
+              : wpn === 'deagle'
+                ? 0.056
+                : wpn === 'soviet_ak47'
+                  ? 0.036
+                  : wpn === 'type73'
+                    ? 0.03
+                    : wpn === 'ak47'
+                      ? 0.026
+                      : wpn === 'c96'
+                        ? 0.032
+                        : wpn === 'glock18'
+                          ? 0.021
+                          : wpn === 'ppsh'
+                            ? 0.013
+                            : wpn === 'mp40'
+                              ? 0.0155
+                              : 0.019) *
           adsScale *
           shotsFired;
         const pClimb =
           (wpn === 'huochong'
             ? 0.024
-            : wpn === 'soviet_ak47'
-              ? 0.0108
-              : wpn === 'type73'
-                ? 0.0082
-                : wpn === 'ak47'
-                  ? 0.0076
-                  : wpn === 'c96'
-                    ? 0.0085
-                    : wpn === 'glock18'
-                      ? 0.0072
-                      : wpn === 'ppsh'
-                        ? 0.0033
-                        : wpn === 'mp40'
-                          ? 0.0044
-                          : 0.0052) *
+            : wpn === 'benelli_m4'
+              ? 0.021
+              : wpn === 'deagle'
+                ? 0.019
+                : wpn === 'soviet_ak47'
+                  ? 0.0108
+                  : wpn === 'type73'
+                    ? 0.0082
+                    : wpn === 'ak47'
+                      ? 0.0076
+                      : wpn === 'c96'
+                        ? 0.0085
+                        : wpn === 'glock18'
+                          ? 0.0072
+                          : wpn === 'ppsh'
+                            ? 0.0033
+                            : wpn === 'mp40'
+                              ? 0.0044
+                              : 0.0052) *
           adsScale *
           shotsFired;
         const yKick =
           (wpn === 'huochong'
             ? 0.022
-            : wpn === 'soviet_ak47'
-              ? 0.0145
-              : wpn === 'type73'
-                ? 0.0115
-                : wpn === 'ak47'
-                  ? 0.01
-                  : wpn === 'glock18'
-                    ? 0.012
-                    : wpn === 'ppsh'
-                      ? 0.0085
-                      : wpn === 'mp40'
-                        ? 0.0075
-                        : wpn === 'sten'
-                          ? 0.01
-                          : 0.009) * adsScale;
+            : wpn === 'benelli_m4'
+              ? 0.02
+              : wpn === 'deagle'
+                ? 0.018
+                : wpn === 'soviet_ak47'
+                  ? 0.0145
+                  : wpn === 'type73'
+                    ? 0.0115
+                    : wpn === 'ak47'
+                      ? 0.01
+                      : wpn === 'glock18'
+                        ? 0.012
+                        : wpn === 'ppsh'
+                          ? 0.0085
+                          : wpn === 'mp40'
+                            ? 0.0075
+                            : wpn === 'sten'
+                              ? 0.01
+                              : 0.009) * adsScale;
         const rollKick =
           (wpn === 'huochong'
             ? 0.034
-            : wpn === 'soviet_ak47'
-              ? 0.022
-              : wpn === 'type73'
-                ? 0.0175
-                : wpn === 'ak47'
-                  ? 0.016
-                  : wpn === 'c96'
-                    ? 0.018
-                    : wpn === 'glock18'
+            : wpn === 'benelli_m4'
+              ? 0.03
+              : wpn === 'deagle'
+                ? 0.028
+                : wpn === 'soviet_ak47'
+                  ? 0.022
+                  : wpn === 'type73'
+                    ? 0.0175
+                    : wpn === 'ak47'
                       ? 0.016
-                      : wpn === 'ppsh'
-                        ? 0.011
-                        : wpn === 'mp40'
-                          ? 0.0115
-                          : 0.013) * adsScale;
+                      : wpn === 'c96'
+                        ? 0.018
+                        : wpn === 'glock18'
+                          ? 0.016
+                          : wpn === 'ppsh'
+                            ? 0.011
+                            : wpn === 'mp40'
+                              ? 0.0115
+                              : 0.013) * adsScale;
         const fovKick =
           (wpn === 'huochong'
             ? 4.2
-            : wpn === 'soviet_ak47'
-              ? 2.2
-              : wpn === 'type73'
-                ? 1.9
-                : wpn === 'ak47'
-                  ? 1.65
-                  : wpn === 'c96'
-                    ? 1.65
-                    : wpn === 'ppsh'
-                      ? 0.95
-                      : wpn === 'mp40'
-                        ? 1.05
-                        : wpn === 'sten'
-                          ? 1.25
-                          : 1.15) * adsScale;
+            : wpn === 'benelli_m4'
+              ? 3.8
+              : wpn === 'deagle'
+                ? 3.2
+                : wpn === 'soviet_ak47'
+                  ? 2.2
+                  : wpn === 'type73'
+                    ? 1.9
+                    : wpn === 'ak47'
+                      ? 1.65
+                      : wpn === 'c96'
+                        ? 1.65
+                        : wpn === 'ppsh'
+                          ? 0.95
+                          : wpn === 'mp40'
+                            ? 1.05
+                            : wpn === 'sten'
+                              ? 1.25
+                              : 1.15) * adsScale;
 
         this.fpPitch = THREE.MathUtils.clamp(this.fpPitch + pClimb, -0.78, 0.78);
         this.fpRecoilPitch = Math.min(0.16, this.fpRecoilPitch + pKick * 0.55);
@@ -1491,7 +1620,9 @@ export class CommanderViewActor extends BaseActor {
             ? 33
             : this.bridge.chiangWeapon === 'soviet_ak47'
               ? 34
-              : 36;
+              : this.bridge.chiangWeapon === 'deagle' || this.bridge.chiangWeapon === 'benelli_m4'
+                ? 35
+                : 36;
         const targetFov = THREE.MathUtils.lerp(56, adsFov, this.fpAdsAmt) + this.fpRecoilFov;
         if (Math.abs(this.camera.fov - targetFov) > 0.05) {
           this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 18.5, delta);
@@ -1513,9 +1644,11 @@ export class CommanderViewActor extends BaseActor {
                       ? 1.65
                       : w === 'sten' || w === 'mp40'
                         ? 1.5
-                        : w === 'glock18'
-                          ? 1.2
-                          : 1.25;
+                        : w === 'deagle'
+                          ? 1.45
+                          : w === 'glock18'
+                            ? 1.2
+                            : 1.25;
           this.fpReloadProgress = Math.min(1, this.fpReloadProgress + delta / dur);
         } else {
           this.fpReloadProgress = 0;
@@ -1600,12 +1733,78 @@ export class CommanderViewActor extends BaseActor {
         false,
         _chiangPoseScratch.shotSeq,
       );
-      if (Math.abs(this.camera.fov - this.baseFov) > 0.05) {
+      if (isChiangInspect) {
+        if (this.sentryRef) {
+          this.sentryRef.getChiangPose(_chiangPoseScratch);
+          if (this.inspectHasChiangAnchor) {
+            const dxC = _chiangPoseScratch.x - this.lastInspectChiangX;
+            const dyC = _chiangPoseScratch.y - this.lastInspectChiangY;
+            const dzC = _chiangPoseScratch.z - this.lastInspectChiangZ;
+            if (Math.abs(dxC) > 1e-4 || Math.abs(dyC) > 1e-4 || Math.abs(dzC) > 1e-4) {
+              this.inspectGoalPos.x += dxC;
+              this.inspectGoalPos.y += dyC;
+              this.inspectGoalPos.z += dzC;
+              this.inspectGoalTarget.x += dxC;
+              this.inspectGoalTarget.y += dyC;
+              this.inspectGoalTarget.z += dzC;
+              this.camera.position.x += dxC;
+              this.camera.position.y += dyC;
+              this.camera.position.z += dzC;
+              this.controls.target.x += dxC;
+              this.controls.target.y += dyC;
+              this.controls.target.z += dzC;
+              this.lastInspectChiangX = _chiangPoseScratch.x;
+              this.lastInspectChiangY = _chiangPoseScratch.y;
+              this.lastInspectChiangZ = _chiangPoseScratch.z;
+            }
+          }
+        }
+        if (this.inspectTransitioning) {
+          const iAlpha = 1 - Math.exp(-8.5 * delta);
+          this.camera.position.lerp(this.inspectGoalPos, iAlpha);
+          this.controls.target.lerp(this.inspectGoalTarget, iAlpha);
+          this.animatingCam = true;
+          if (
+            this.camera.position.distanceToSquared(this.inspectGoalPos) < 0.0016 &&
+            this.controls.target.distanceToSquared(this.inspectGoalTarget) < 0.0016
+          ) {
+            this.camera.position.copy(this.inspectGoalPos);
+            this.controls.target.copy(this.inspectGoalTarget);
+            this.inspectTransitioning = false;
+            this.animatingCam = false;
+          }
+        }
+        if (Math.abs(this.camera.fov - this.inspectGoalFov) > 0.05) {
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.inspectGoalFov, 9.5, delta);
+          this.camera.updateProjectionMatrix();
+        }
+      } else if (this.inspectReturning) {
+        const rAlpha = 1 - Math.exp(-9.0 * delta);
+        this.camera.position.lerp(this.savedInspectPos, rAlpha);
+        this.controls.target.lerp(this.savedInspectTarget, rAlpha);
+        if (Math.abs(this.camera.fov - this.savedInspectFov) > 0.05) {
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.savedInspectFov, 10.0, delta);
+          this.camera.updateProjectionMatrix();
+        }
+        this.animatingCam = true;
+        if (
+          this.camera.position.distanceToSquared(this.savedInspectPos) < 0.002 &&
+          this.controls.target.distanceToSquared(this.savedInspectTarget) < 0.002
+        ) {
+          this.camera.position.copy(this.savedInspectPos);
+          this.controls.target.copy(this.savedInspectTarget);
+          this.camera.fov = this.savedInspectFov;
+          this.camera.updateProjectionMatrix();
+          this.controls.enabled = this.savedInspectControlsEnabled;
+          this.inspectReturning = false;
+          this.animatingCam = false;
+        }
+      } else if (Math.abs(this.camera.fov - this.baseFov) > 0.05) {
         this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.baseFov, 7.5, delta);
         this.camera.updateProjectionMatrix();
       }
 
-      if (this.sentryRef) {
+      if (this.sentryRef && !isChiangInspect && !this.inspectReturning) {
         if (this.bridge.chiangControlActive && this.bridge.chiangFollowCam && !this.animatingCam) {
           this.sentryRef.getChiangPosition(_chiangPos);
           _chiangFollowGoal.set(_chiangPos.x, 1.35, _chiangPos.z);

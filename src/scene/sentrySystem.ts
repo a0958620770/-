@@ -23,6 +23,13 @@ import {
   type HoistedFlagCloth,
   updateHoistedFlagWave,
 } from './flagAnimation';
+import {
+  createEnemyRagdollState,
+  type EnemyRagdollState,
+  initEnemyRagdoll,
+  resetEnemyRagdoll,
+  stepEnemyRagdoll,
+} from './ragdollPhysics';
 import { buildEnemyAirNavySystem } from './enemyAirNavySystem';
 import { buildEnemyTankCompany } from './enemyTankSystem';
 import { buildFieldHospitalSystem, PatientQueryResult } from './fieldHospitalSystem';
@@ -217,6 +224,7 @@ export interface SentrySystemHandle {
     onEnemy: boolean;
     hitSeq: number;
     headshot: boolean;
+    friendlyFireSeq?: number;
   }) => void;
   getArmySquadPosition: (out: THREE.Vector3) => void;
   getPoliceCompanyPosition: (out: THREE.Vector3) => void;
@@ -225,7 +233,7 @@ export interface SentrySystemHandle {
     fromX: number,
     fromZ: number,
   ) => {
-    kind: 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship';
+    kind: 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship';
     idx: number;
     x: number;
     y: number;
@@ -233,7 +241,7 @@ export interface SentrySystemHandle {
     dist: number;
   } | null;
   damageEnemySupport: (
-    kind: 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship',
+    kind: 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship',
     idx: number,
     dmg: number,
     dirX: number,
@@ -247,8 +255,8 @@ export interface SentrySystemHandle {
   dispose: () => void;
 }
 
-// Note: Enemy LMG gunners are intentionally excluded so the front-row machine gun line is 100% immortal!
-type EnemyTargetKind = 'none' | 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship';
+// All enemy combatants (including front-row LMG gunners & artillery crews) can be shot and killed
+type EnemyTargetKind = 'none' | 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship';
 type AlliedFaction = 'roc' | 'us' | 'uk' | 'ussr' | 'france' | 'rok' | 'gongnong' | 'balu' | 'xinsi';
 
 interface EnemyTargetProxy {
@@ -347,6 +355,7 @@ interface CombatEnemyUnit {
   flashlightGroup: THREE.Group;
   isGuard: boolean;
   isKpa?: boolean;
+  isManchukuo?: boolean;
   flagMesh?: THREE.Mesh | null;
   flagCloth?: HoistedFlagCloth | null;
   isRifleman: boolean;
@@ -376,7 +385,11 @@ interface CombatEnemyUnit {
   fallDir: number;
   fallSpin: number;
   fallRoll: number;
+  deathKind?: 'body' | 'headshot' | 'blast';
+  ragdoll?: EnemyRagdollState;
   hitFlinch: number;
+  staggerTimer?: number;
+  woundStage?: number;
   lastShotCycle: number;
   shotDealt: boolean;
   shotTargetRegIdx: number;
@@ -1068,6 +1081,74 @@ export function buildSentrySystem(
     customTextures.push(tex);
     return tex;
   };
+  // Historic Five-Color Manchukuo Flag (五色旗 / 滿洲國旗): bright yellow field + upper-left red/blue/white/black canton
+  const createManchukuoFlagTexture = (): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 152;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#f2c21a';
+      ctx.fillRect(0, 0, 256, 152);
+      const cw = 128;
+      const ch = 76;
+      const stripeH = ch / 4;
+      ctx.fillStyle = '#c8232c';
+      ctx.fillRect(0, 0, cw, stripeH);
+      ctx.fillStyle = '#1b4b9c';
+      ctx.fillRect(0, stripeH, cw, stripeH);
+      ctx.fillStyle = '#f5f4f0';
+      ctx.fillRect(0, stripeH * 2, cw, stripeH);
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(0, stripeH * 3, cw, stripeH);
+      // Subtle crisp cloth border frame
+      ctx.strokeStyle = 'rgba(72, 48, 8, 0.25)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 252, 148);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    customTextures.push(tex);
+    return tex;
+  };
+  // Iconic Manchukuo Five-Color Star Helmet Badge (五色星徽章)
+  const createManchukuoBadgeTexture = (): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 64, 64);
+      const cx = 32;
+      const cy = 32;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const rad = i % 2 === 0 ? 30 : 12;
+        const px = cx + Math.cos(a) * rad;
+        const py = cy + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#f2c21a';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#5c3c08';
+      ctx.stroke();
+      const colors = ['#c8232c', '#1b4b9c', '#f5f4f0', '#18181b'];
+      for (let s = 0; s < 4; s++) {
+        ctx.fillStyle = colors[s];
+        ctx.fillRect(21, 20 + s * 6, 22, 6);
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    customTextures.push(tex);
+    return tex;
+  };
   const makeAlliedFlagMat = (draw: (ctx: CanvasRenderingContext2D) => void) => {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
@@ -1220,6 +1301,36 @@ export function buildSentrySystem(
     new THREE.MeshStandardMaterial({
       map: createDprkFlagTexture(),
       roughness: 0.66,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    }),
+  );
+  // Manchukuo Imperial Army (滿洲國軍): highly recognizable golden-ochre tunics, crimson collar tabs, yellow armbands & Five-Color flags
+  const manchukuoUniformMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xc8a138, roughness: 0.82, metalness: 0.03 }),
+  );
+  const manchukuoHelmetMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x8a7026, roughness: 0.48, metalness: 0.34 }),
+  );
+  const manchukuoCrimsonMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x9e1b22, roughness: 0.56, metalness: 0.08 }),
+  );
+  const manchukuoGoldMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xf4c824, roughness: 0.42, metalness: 0.18 }),
+  );
+  const manchukuoBadgeMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: createManchukuoBadgeTexture(),
+      transparent: true,
+      alphaTest: 0.15,
+      roughness: 0.4,
+      metalness: 0.2,
+    }),
+  );
+  const manchukuoFlagMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: createManchukuoFlagTexture(),
+      roughness: 0.62,
       metalness: 0.04,
       side: THREE.DoubleSide,
     }),
@@ -2626,6 +2737,61 @@ export function buildSentrySystem(
   let chiangNextSparkIdx = 0;
   let chiangCrosshairOnEnemy = false;
   let chiangHitSeq = 0;
+  let chiangFfSeq = 0;
+  const chiangBoltFriendlyIdx = new Int16Array(chiang.tracerBolts.length).fill(-1);
+  const chiangBoltFriendlyHeadshot = new Uint8Array(chiang.tracerBolts.length);
+  const _ffRayHit = { idx: -1, t: Infinity, x: 0, y: 0, z: 0, isHead: false };
+  const findFriendlyHitOnRay = (
+    ox: number,
+    oy: number,
+    oz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    maxDist: number,
+  ): boolean => {
+    const rdx = tx - ox;
+    const rdy = ty - oy;
+    const rdz = tz - oz;
+    const rLen = Math.hypot(rdx, rdy, rdz);
+    if (rLen < 0.7) return false;
+    const ux = rdx / rLen;
+    const uy = rdy / rLen;
+    const uz = rdz / rLen;
+    const limit = Math.min(rLen, maxDist);
+    let bestT = limit;
+    let bestIdx = -1;
+    let bestHead = false;
+    for (let i = 0; i < regularTroops.length; i++) {
+      const s = regularTroops[i];
+      if (s.state !== 'alive') continue;
+      const ax = s.curX - ox;
+      const ay = s.curY + 1.05 - oy;
+      const az = s.curZ - oz;
+      const proj = ax * ux + ay * uy + az * uz;
+      if (proj < 0.7 || proj >= bestT - 0.12) continue;
+      const px = ox + ux * proj;
+      const py = oy + uy * proj;
+      const pz = oz + uz * proj;
+      if (py < s.curY + 0.08 || py > s.curY + 1.88) continue;
+      const hDist = Math.hypot(px - s.curX, pz - s.curZ);
+      const isHead = py >= s.curY + 1.46;
+      const hitRadius = isHead ? 0.25 : 0.35;
+      if (hDist <= hitRadius) {
+        bestT = proj;
+        bestIdx = i;
+        bestHead = isHead;
+      }
+    }
+    if (bestIdx < 0) return false;
+    _ffRayHit.idx = bestIdx;
+    _ffRayHit.t = bestT;
+    _ffRayHit.x = ox + ux * bestT;
+    _ffRayHit.y = oy + uy * bestT;
+    _ffRayHit.z = oz + uz * bestT;
+    _ffRayHit.isHead = bestHead;
+    return true;
+  };
   let chiangShotSeq = 0;
   let chiangBoltCycle = 0;
   let chiangBoltHoldTimer = 0;
@@ -3546,7 +3712,7 @@ export function buildSentrySystem(
   // Enemy crimson-orange tracers (4 camp guards + 18 raiders + 24 KPA + 5x4 Immortal LMG rapid streams)
   const ENEMY_LMG_SLOTS = 4;
   const ENEMY_LMG_COUNT = 5;
-  const ENEMY_RAIDER_COUNT = 42;
+  const ENEMY_RAIDER_COUNT = 66; // 18 Raiders + 24 KPA + 24 Manchukuo Imperial Army
   const worldColliders = createWorldColliderPool();
   const _sentryWallHit: BulletRaycastHit = { hit: false, t: 1, x: 0, y: 0, z: 0 };
   const _wpOut: XZOut = { x: 0, z: 0 };
@@ -3760,8 +3926,8 @@ export function buildSentrySystem(
   });
 
   // =========================================================================
-  // 4B2. ROW OF 5 IMMORTAL ARMORED ENEMY MACHINE GUN BUNKERS (敵軍一排五座不死重裝機槍陣地, Z=36.6)
-  // Reinforced sandbags + bolted steel gun shields + dark steel helmets; 100% invincible!
+  // 4B2. ROW OF 5 ARMORED ENEMY MACHINE GUN BUNKERS (敵軍一排五座重裝機槍陣地, Z=36.6)
+  // Reinforced sandbags + bolted steel gun shields; gunners can be shot, killed & respawn!
   // =========================================================================
   const ENEMY_LMG_INTERVAL = 0.145;
   const ENEMY_LMG_FLIGHT = 0.25;
@@ -3782,13 +3948,14 @@ export function buildSentrySystem(
   const lmgShieldGeo = trackGeo(new THREE.BoxGeometry(0.74, 0.5, 0.055));
   const lmgHelmGeo = trackGeo(new THREE.SphereGeometry(0.155, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6));
 
+  const enemyLmgGunners: CombatEnemyUnit[] = [];
   const enemyLmgNests = [
     { x: -9.6, z: 36.6, phase: 0.0 },
     { x: -5.0, z: 36.6, phase: 0.032 },
     { x: -0.4, z: 36.6, phase: 0.064 },
     { x: 4.2, z: 36.6, phase: 0.096 },
     { x: 8.8, z: 36.6, phase: 0.128 },
-  ].map((cfg) => {
+  ].map((cfg, idx) => {
     const nestGroup = new THREE.Group();
     nestGroup.position.set(cfg.x, 0.02, cfg.z);
     group.add(nestGroup);
@@ -3848,7 +4015,7 @@ export function buildSentrySystem(
       trackGeo,
     });
 
-    // Immortal heavy-armored gunner with dark steel helmet (zero shadow cost, never dies)
+    // Armored LMG gunner with dark steel helmet (zero shadow cost, shootable & killable!)
     const gRig = createCraftsman(mats, trackGeo, intruderClothMat, 'headband', false);
     const helm = new THREE.Mesh(lmgHelmGeo, enemyArmorMat);
     helm.position.set(0, 0.175, 0);
@@ -3857,6 +4024,48 @@ export function buildSentrySystem(
     gRig.root.position.set(cfg.x, 0.02, cfg.z + 0.52);
     gRig.root.rotation.y = Math.PI;
     group.add(gRig.root);
+
+    const dummyFlash = new THREE.Group();
+    dummyFlash.visible = false;
+    const gunnerUnit: CombatEnemyUnit = {
+      rig: gRig,
+      flashlightGroup: dummyFlash,
+      isGuard: true,
+      isRifleman: false,
+      isSmg: true,
+      muzzleAnchor: null,
+      muzzleMesh: null,
+      spawnX: cfg.x,
+      spawnZ: cfg.z + 0.52,
+      targetX: cfg.x,
+      targetZ: cfg.z + 0.52,
+      patrolSpanX: 0,
+      phaseOffset: cfg.phase,
+      curX: cfg.x,
+      curY: 0.02,
+      curZ: cfg.z + 0.52,
+      curYaw: Math.PI,
+      walkPhase: 0,
+      wasMoving: false,
+      hp: 150,
+      maxHp: 150,
+      state: 'alive',
+      corpseTimer: 0,
+      velX: 0,
+      velY: 0,
+      velZ: 0,
+      fallT: 0,
+      fallDir: idx % 2 === 0 ? -1 : 1,
+      fallSpin: ((idx % 3) - 1) * 0.25,
+      fallRoll: ((idx % 2) * 2 - 1) * 0.22,
+      hitFlinch: 0,
+      lastShotCycle: -1,
+      shotDealt: false,
+      shotTargetRegIdx: -1,
+      meleeCooldown: 0,
+      poolIdx: -1,
+    };
+    enemyLmgGunners.push(gunnerUnit);
 
     const slots = Array.from({ length: ENEMY_LMG_SLOTS }, () => ({
       startPos: new THREE.Vector3(),
@@ -3875,6 +4084,7 @@ export function buildSentrySystem(
       muzzleAnchor,
       muzzleMesh,
       gunnerRig: gRig,
+      gunnerUnit,
       slots,
       yaw: Math.PI,
       pitch: 0,
@@ -3906,7 +4116,159 @@ export function buildSentrySystem(
       metalness: 0.45,
     }),
   );
+  // Shared artillery loading props: gleaming brass shell casing + dark steel ogive warhead + spent casing + reload bar
+  const artBrassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xd4a644,
+      roughness: 0.28,
+      metalness: 0.85,
+    }),
+  );
+  const artWarheadMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3f4a38,
+      roughness: 0.42,
+      metalness: 0.65,
+    }),
+  );
+  const artCasingGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.06, 0.34, 8));
+  artCasingGeo.rotateX(Math.PI / 2);
+  const artWarheadGeo = trackGeo(new THREE.ConeGeometry(0.055, 0.19, 8));
+  artWarheadGeo.rotateX(Math.PI / 2);
+  const artReloadBgGeo = trackGeo(new THREE.PlaneGeometry(0.92, 0.085));
+  const artReloadFillGeo = trackGeo(new THREE.PlaneGeometry(0.86, 0.05));
+  const artReloadBgMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0x161412,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const artReloadFriendlyMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xf4c542,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const artReloadEnemyMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xff6b3d,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
 
+  const createFreshArtShell = (): THREE.Group => {
+    const sg = new THREE.Group();
+    const casing = new THREE.Mesh(artCasingGeo, artBrassMat);
+    casing.position.z = -0.05;
+    sg.add(casing);
+    const tip = new THREE.Mesh(artWarheadGeo, artWarheadMat);
+    tip.position.z = 0.21;
+    sg.add(tip);
+    sg.visible = false;
+    return sg;
+  };
+
+  const createArtReloadBar = (isFriendly: boolean) => {
+    const root = new THREE.Group();
+    root.position.set(0, 1.88, 0);
+    const bg = new THREE.Mesh(artReloadBgGeo, artReloadBgMat);
+    root.add(bg);
+    const fill = new THREE.Mesh(
+      artReloadFillGeo,
+      isFriendly ? artReloadFriendlyMat : artReloadEnemyMat,
+    );
+    fill.position.z = 0.008;
+    root.add(fill);
+    root.visible = false;
+    return { root, fill };
+  };
+
+  const createSpentArtCasing = () => {
+    const mesh = new THREE.Mesh(artCasingGeo, artBrassMat);
+    mesh.visible = false;
+    group.add(mesh);
+    return {
+      mesh,
+      active: false,
+      age: 0,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      rotSpeedX: 0,
+      rotSpeedY: 0,
+    };
+  };
+
+  const _artEjectOrigin = new THREE.Vector3();
+  const spawnSpentArtCasing = (
+    c: ReturnType<typeof createSpentArtCasing>,
+    gunX: number,
+    gunY: number,
+    gunZ: number,
+    gunYaw: number,
+    seed: number,
+  ) => {
+    const backX = -Math.sin(gunYaw);
+    const backZ = -Math.cos(gunYaw);
+    const rightX = Math.cos(gunYaw);
+    const rightZ = -Math.sin(gunYaw);
+    _artEjectOrigin.set(gunX + backX * 0.62, gunY + 0.84, gunZ + backZ * 0.62);
+    c.pos.copy(_artEjectOrigin);
+    c.vel.set(
+      backX * (2.6 + Math.abs(Math.sin(seed * 3.1)) * 0.8) + rightX * (Math.sin(seed * 5.7) * 0.55),
+      2.55 + Math.abs(Math.cos(seed * 2.3)) * 0.5,
+      backZ * (2.6 + Math.abs(Math.sin(seed * 3.1)) * 0.8) + rightZ * (Math.sin(seed * 5.7) * 0.55),
+    );
+    c.rotSpeedX = 11.5;
+    c.rotSpeedY = (seed % 2 === 0 ? 1 : -1) * 5.4;
+    c.age = 0;
+    c.active = true;
+    c.mesh.position.copy(c.pos);
+    c.mesh.rotation.set(0, gunYaw, 0);
+    c.mesh.visible = true;
+  };
+
+  const stepSpentArtCasing = (c: ReturnType<typeof createSpentArtCasing>, dt: number) => {
+    if (!c.active) return;
+    c.age += dt;
+    if (c.age >= 2.2) {
+      c.active = false;
+      c.mesh.visible = false;
+      return;
+    }
+    if (c.pos.y > 0.08 || c.vel.y > 0) {
+      c.vel.y -= 13.8 * dt;
+      c.pos.x += c.vel.x * dt;
+      c.pos.y += c.vel.y * dt;
+      c.pos.z += c.vel.z * dt;
+      c.mesh.rotation.x += c.rotSpeedX * dt;
+      c.mesh.rotation.y += c.rotSpeedY * dt;
+      if (c.pos.y <= 0.08) {
+        c.pos.y = 0.08;
+        c.vel.y = Math.abs(c.vel.y) > 1.1 ? -c.vel.y * 0.34 : 0;
+        c.vel.x *= 0.45;
+        c.vel.z *= 0.45;
+        c.rotSpeedX *= 0.35;
+        c.rotSpeedY *= 0.35;
+      }
+    } else {
+      c.vel.x *= Math.exp(-7 * dt);
+      c.vel.z *= Math.exp(-7 * dt);
+      c.pos.x += c.vel.x * dt;
+      c.pos.z += c.vel.z * dt;
+    }
+    c.mesh.position.copy(c.pos);
+  };
+
+  const enemyArtCrew: CombatEnemyUnit[] = [];
   const enemyFieldGuns = [
     { x: -6.8, z: 38.0, nextFireDelay: 1.2 },
     { x: 5.4, z: 38.0, nextFireDelay: 3.3 },
@@ -3927,27 +4289,79 @@ export function buildSentrySystem(
     shellCrate.position.set(1.22, 0.17, -0.55);
     builtGun.root.add(shellCrate);
 
-    // 2 Enemy Artillery Crewmen (zero shadow cost)
+    // 2 Shootable/Killable Enemy Artillery Crewmen in world space (so ragdolls never spin with the gun!)
+    const makeArtCrewUnit = (
+      rig: CraftsmanRig,
+      localX: number,
+      localZ: number,
+      yawOff: number,
+      unitIdx: number,
+    ): CombatEnemyUnit => {
+      const wx = cfg.x - localX;
+      const wz = cfg.z - localZ;
+      rig.root.position.set(wx, 0.02, wz);
+      rig.root.rotation.y = Math.PI + yawOff;
+      group.add(rig.root);
+      const dummyFlash = new THREE.Group();
+      dummyFlash.visible = false;
+      const unit: CombatEnemyUnit = {
+        rig,
+        flashlightGroup: dummyFlash,
+        isGuard: true,
+        isRifleman: false,
+        isSmg: false,
+        muzzleAnchor: null,
+        muzzleMesh: null,
+        spawnX: wx,
+        spawnZ: wz,
+        targetX: wx,
+        targetZ: wz,
+        patrolSpanX: 0,
+        phaseOffset: unitIdx * 0.7,
+        curX: wx,
+        curY: 0.02,
+        curZ: wz,
+        curYaw: Math.PI + yawOff,
+        walkPhase: 0,
+        wasMoving: false,
+        hp: 120,
+        maxHp: 120,
+        state: 'alive',
+        corpseTimer: 0,
+        velX: 0,
+        velY: 0,
+        velZ: 0,
+        fallT: 0,
+        fallDir: unitIdx % 2 === 0 ? -1 : 1,
+        fallSpin: ((unitIdx % 3) - 1) * 0.25,
+        fallRoll: ((unitIdx % 2) * 2 - 1) * 0.22,
+        hitFlinch: 0,
+        lastShotCycle: -1,
+        shotDealt: false,
+        shotTargetRegIdx: -1,
+        meleeCooldown: 0,
+        poolIdx: -1,
+      };
+      enemyArtCrew.push(unit);
+      return unit;
+    };
+
     const gunner = createCraftsman(mats, trackGeo, intruderClothMat, 'headband', false);
     const gh = new THREE.Mesh(lmgHelmGeo, enemyArmorMat);
     gh.position.set(0, 0.175, 0);
     gunner.head.add(gh);
-    gunner.root.position.set(-0.72, 0.0, -0.78);
-    gunner.root.rotation.y = 0.28;
     optimizeCraftsmanRig(gunner, undefined, trackGeo);
-    builtGun.root.add(gunner.root);
+    const gunnerUnit = makeArtCrewUnit(gunner, -0.72, -0.78, 0.28, idx * 2);
 
     const loader = createCraftsman(mats, trackGeo, intruderClothMat, 'headband', false);
     const lh = new THREE.Mesh(lmgHelmGeo, enemyArmorMat);
     lh.position.set(0, 0.175, 0);
     loader.head.add(lh);
-    loader.root.position.set(0.72, 0.0, -0.78);
-    loader.root.rotation.y = -0.32;
     optimizeCraftsmanRig(loader, undefined, trackGeo);
-    builtGun.root.add(loader.root);
+    const loaderUnit = makeArtCrewUnit(loader, 0.72, -0.78, -0.32, idx * 2 + 1);
 
     mergeStaticMeshesByMaterial(builtGun.root, {
-      skip: new Set<THREE.Object3D>([builtGun.elevPivot, gunner.root, loader.root]),
+      skip: new Set<THREE.Object3D>([builtGun.elevPivot]),
       trackGeo,
     });
     mergeStaticMeshesByMaterial(builtGun.barrelGroup, {
@@ -3971,6 +4385,16 @@ export function buildSentrySystem(
       };
     });
 
+    const loaderShell = createFreshArtShell();
+    loaderShell.position.set(0, 0.28, 0.4);
+    loader.torso.add(loaderShell);
+    const gunnerShell = createFreshArtShell();
+    gunnerShell.position.set(0, 0.28, 0.4);
+    gunner.torso.add(gunnerShell);
+    const reloadBar = createArtReloadBar(false);
+    group.add(reloadBar.root);
+    const spentCasing = createSpentArtCasing();
+
     return {
       x: cfg.x,
       z: cfg.z,
@@ -3981,6 +4405,15 @@ export function buildSentrySystem(
       muzzleFlash: builtGun.muzzleFlash,
       gunner,
       loader,
+      gunnerUnit,
+      loaderUnit,
+      loaderShell,
+      gunnerShell,
+      reloadBar,
+      spentCasing,
+      loaded: true,
+      reloadTimer: 0,
+      reloadDur: 2.6,
       yaw: Math.PI,
       pitch: -0.44,
       recoil: 0,
@@ -4129,6 +4562,13 @@ export function buildSentrySystem(
     shellMesh.visible = false;
     group.add(shellMesh);
 
+    const loaderShell = createFreshArtShell();
+    loaderShell.position.set(0, 0.28, 0.4);
+    loader.torso.add(loaderShell);
+    const reloadBar = createArtReloadBar(true);
+    group.add(reloadBar.root);
+    const spentCasing = createSpentArtCasing();
+
     return {
       homeX: cfg.x,
       homeZ: cfg.z,
@@ -4148,6 +4588,13 @@ export function buildSentrySystem(
       muzzleFlash: builtGun.muzzleFlash,
       gunner,
       loader,
+      loaderShell,
+      reloadBar,
+      spentCasing,
+      loaded: true,
+      reloadTimer: 0,
+      reloadDur: 2.8,
+      queuedFire: false,
       yaw: 0,
       pitch: -0.34,
       recoil: 0,
@@ -4166,7 +4613,7 @@ export function buildSentrySystem(
   });
 
   // =========================================================================
-  // 4C. 18 RAIDERS + 24 NORTH KOREAN KPA SOLDIERS (大量朝鮮兵 · 總計42名)
+  // 4C. 18 RAIDERS + 24 NORTH KOREAN KPA + 24 MANCHUKUO IMPERIAL ARMY (總計66名)
   // =========================================================================
   const tentSpawns = [
     { x: -2.8, z: 42.8 }, // Town Square West Side
@@ -4175,9 +4622,33 @@ export function buildSentrySystem(
   ];
   const kpaCollarGeo = trackGeo(new THREE.BoxGeometry(0.056, 0.028, 0.022));
   const kpaStarGeo = trackGeo(new THREE.OctahedronGeometry(0.032, 0));
+  const manchuEpauletGeo = trackGeo(new THREE.BoxGeometry(0.095, 0.028, 0.068));
+  const manchuArmbandGeo = trackGeo(new THREE.CylinderGeometry(0.072, 0.072, 0.095, 8));
+  const manchuArmStripeGeo = trackGeo(new THREE.CylinderGeometry(0.075, 0.075, 0.026, 8));
+  const manchuBadgeGeo = trackGeo(new THREE.PlaneGeometry(0.11, 0.11));
+  const manchuSashGeo = trackGeo(new THREE.BoxGeometry(0.075, 0.62, 0.3));
+  const manchuRimGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.022, 0.11));
 
   const intruderConfigs = Array.from({ length: ENEMY_RAIDER_COUNT }, (_, idx) => {
-    const isKpa = idx >= 18;
+    const isManchukuo = idx >= 42;
+    const isKpa = idx >= 18 && idx < 42;
+    if (isManchukuo) {
+      const mIdx = idx - 42; // 0..23 (2 crisp golden-ochre ranks across open enemy front line!)
+      const rank = Math.floor(mIdx / 12); // 0 = front rank, 1 = rear rank
+      const col = mIdx % 12; // 0..11
+      const spawnX = -16.5 + col * 3.0 + (rank === 1 ? 0.9 : 0);
+      const spawnZ = 29.1 + rank * 1.7;
+      return {
+        isKpa: false,
+        isManchukuo: true,
+        spawnX,
+        spawnZ,
+        targetX: -14.0 + (col / 11) * 28.0,
+        targetZ: 20.6 + rank * 1.0,
+        phaseOffset: (mIdx * 0.41) % 3.1,
+        flankSide: mIdx % 2 === 0 ? -1 : 1,
+      };
+    }
     if (isKpa) {
       const kIdx = idx - 18; // 0..23 (2 ranks of 12 KPA soldiers spread wide across opposite front)
       const rank = Math.floor(kIdx / 12); // 0..1
@@ -4186,6 +4657,7 @@ export function buildSentrySystem(
       const spawnZ = 33.4 + rank * 2.15;
       return {
         isKpa: true,
+        isManchukuo: false,
         spawnX,
         spawnZ,
         targetX: -12.5 + (col / 11) * 23.0,
@@ -4200,6 +4672,7 @@ export function buildSentrySystem(
     const spreadZ = Math.floor(lane / 3) * 0.95;
     return {
       isKpa: false,
+      isManchukuo: false,
       spawnX: tent.x + spreadX,
       spawnZ: tent.z + spreadZ,
       targetX: -10.5 + (idx / 17) * 21.0,
@@ -4211,18 +4684,73 @@ export function buildSentrySystem(
 
   const intruders: CombatEnemyUnit[] = intruderConfigs.map((cfg, idx) => {
     const isKpa = cfg.isKpa;
+    const isManchukuo = cfg.isManchukuo;
     const isRifleman = idx % 2 === 0;
     const isSmg = !isRifleman;
     const rig = createCraftsman(
       mats,
       trackGeo,
-      isKpa ? kpaUniformMat : intruderClothMat,
-      isKpa ? 'cap' : 'headband',
+      isManchukuo ? manchukuoUniformMat : isKpa ? kpaUniformMat : intruderClothMat,
+      isManchukuo || isKpa ? 'cap' : 'headband',
       false,
     );
     let flagMesh: THREE.Mesh | null = null;
     let flagCloth: HoistedFlagCloth | null = null;
-    if (isKpa) {
+    if (isManchukuo) {
+      const mIdx = idx - 42;
+      // Distinct Manchukuo golden-ochre helmet + visor brim + bold Five-Color Star front badge
+      const helm = new THREE.Mesh(shooterHelmGeo, manchukuoHelmetMat);
+      helm.position.set(0, 0.178, 0);
+      rig.head.add(helm);
+      const visor = new THREE.Mesh(manchuRimGeo, manchukuoHelmetMat);
+      visor.position.set(0, 0.105, 0.145);
+      visor.rotation.x = 0.25;
+      rig.head.add(visor);
+      const badge = new THREE.Mesh(manchuBadgeGeo, manchukuoBadgeMat);
+      badge.position.set(0, 0.205, 0.168);
+      rig.head.add(badge);
+
+      // Crimson-maroon collar tabs & shoulder epaulets (instant Manchukuo uniform silhouette!)
+      for (const side of [-1, 1]) {
+        const tab = new THREE.Mesh(kpaCollarGeo, manchukuoCrimsonMat);
+        tab.position.set(side * 0.068, 0.44, 0.124);
+        rig.torso.add(tab);
+        const epaulet = new THREE.Mesh(manchuEpauletGeo, manchukuoCrimsonMat);
+        epaulet.position.set(side * 0.165, 0.46, 0);
+        rig.torso.add(epaulet);
+      }
+      // Golden-yellow left upper-arm brassard/armband with crimson stripe
+      const band = new THREE.Mesh(manchuArmbandGeo, manchukuoGoldMat);
+      band.position.set(0, -0.06, 0);
+      rig.leftArm.add(band);
+      const bandStripe = new THREE.Mesh(manchuArmStripeGeo, manchukuoCrimsonMat);
+      bandStripe.position.set(0, -0.06, 0);
+      rig.leftArm.add(bandStripe);
+
+      // Cross-leather strap + officer crimson sash on 3 platoon leaders
+      const strap = new THREE.Mesh(shooterStrapGeo, mats.darkTimber);
+      strap.position.set(0, 0.27, 0);
+      strap.rotation.z = 0.42;
+      rig.torso.add(strap);
+      if (mIdx === 5 || mIdx === 17 || mIdx === 18) {
+        const sash = new THREE.Mesh(manchuSashGeo, manchukuoCrimsonMat);
+        sash.position.set(0, 0.26, 0);
+        sash.rotation.z = -0.46;
+        rig.torso.add(sash);
+      }
+
+      // 3 Giant Fluttering Five-Color Manchukuo Flags (五色旗) across West, Center & East!
+      if (mIdx === 12 || mIdx === 17 || mIdx === 23) {
+        const pole = new THREE.Mesh(unitFlagPoleGeo, mats.darkTimber);
+        pole.position.set(0.02, 0.82, 0.08);
+        rig.leftForearm.add(pole);
+        flagCloth = createHoistedFlagGeometry(1.28, 0.82, 10, 6);
+        trackGeo(flagCloth.geometry);
+        flagMesh = new THREE.Mesh(flagCloth.geometry, manchukuoFlagMat);
+        flagMesh.position.set(0.03, 1.72, 0.08);
+        rig.leftForearm.add(flagMesh);
+      }
+    } else if (isKpa) {
       // KPA Olive SSh-40 Steel Helmet + Crimson 5-Pointed Star + Red Collar Tabs + Cross-Strap
       const helm = new THREE.Mesh(shooterHelmGeo, kpaHelmetMat);
       helm.position.set(0, 0.175, 0);
@@ -4259,13 +4787,14 @@ export function buildSentrySystem(
     if (flagMesh) skipSet.add(flagMesh);
     optimizeCraftsmanRig(rig, skipSet, trackGeo);
     rig.root.position.set(cfg.spawnX, 0.02, cfg.spawnZ);
-    rig.root.visible = isKpa; // 24 KPA troops are immediately visible on the opposite front!
+    rig.root.visible = isKpa || isManchukuo; // 24 KPA + 24 Manchukuo troops immediately visible on opposite front!
     group.add(rig.root);
     return {
       rig,
       flashlightGroup,
       isGuard: false,
       isKpa,
+      isManchukuo,
       flagMesh,
       flagCloth,
       isRifleman,
@@ -4284,8 +4813,8 @@ export function buildSentrySystem(
       curYaw: Math.PI,
       walkPhase: cfg.phaseOffset,
       wasMoving: false,
-      hp: isKpa ? 125 : 120,
-      maxHp: isKpa ? 125 : 120,
+      hp: isManchukuo ? 120 : isKpa ? 125 : 120,
+      maxHp: isManchukuo ? 120 : isKpa ? 125 : 120,
       state: 'alive',
       corpseTimer: 0,
       velX: 0,
@@ -4646,6 +5175,8 @@ export function buildSentrySystem(
   const getEnemyUnit = (kind: EnemyTargetKind, idx: number): EnemyTargetProxy | null => {
     if (kind === 'raider' && idx >= 0 && idx < intruders.length) return intruders[idx];
     if (kind === 'guard' && idx >= 0 && idx < campGuards.length) return campGuards[idx];
+    if (kind === 'lmg' && idx >= 0 && idx < enemyLmgGunners.length) return enemyLmgGunners[idx];
+    if (kind === 'artcrew' && idx >= 0 && idx < enemyArtCrew.length) return enemyArtCrew[idx];
     if (kind === 'ija') {
       const ijaList = ijaEliteCompany.getUnitInfos();
       if (idx >= 0 && idx < ijaList.length) {
@@ -4736,6 +5267,32 @@ export function buildSentrySystem(
           bestZ = e.curZ;
         }
       }
+      for (let l = 0; l < enemyLmgGunners.length; l++) {
+        const e = enemyLmgGunners[l];
+        if (!e.rig.root.visible || e.state !== 'alive') continue;
+        const d2 = (e.curX - fromX) * (e.curX - fromX) + (e.curZ - fromZ) * (e.curZ - fromZ);
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestKind = 'lmg';
+          bestIdx = l;
+          bestX = e.curX;
+          bestY = Math.max(0.95, e.curY + 0.92);
+          bestZ = e.curZ;
+        }
+      }
+      for (let c = 0; c < enemyArtCrew.length; c++) {
+        const e = enemyArtCrew[c];
+        if (!e.rig.root.visible || e.state !== 'alive') continue;
+        const d2 = (e.curX - fromX) * (e.curX - fromX) + (e.curZ - fromZ) * (e.curZ - fromZ);
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestKind = 'artcrew';
+          bestIdx = c;
+          bestX = e.curX;
+          bestY = Math.max(1.08, e.curY + 1.05);
+          bestZ = e.curZ;
+        }
+      }
     }
 
     // Include 66 Axis Elite troops in unified Allied Coalition targeting!
@@ -4804,12 +5361,16 @@ export function buildSentrySystem(
     const h = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
     const r = h - Math.floor(h);
     const distFactor =
-      dist <= 12
+      dist <= 8
         ? 1.0
-        : dist >= 68
-          ? 0.4
-          : 1.0 - ((dist - 12) / 56) * 0.6;
-    const chance = Math.min(0.9, Math.max(0.16, baseCloseAcc * distFactor * (moving ? 0.78 : 1.0)));
+        : dist >= 52
+          ? 0.18
+          : 1.0 - ((dist - 8) / 44) * 0.82;
+    const combatJitter = 0.72 + Math.sin(seed * 0.37) * 0.16;
+    const chance = Math.min(
+      0.58,
+      Math.max(0.07, baseCloseAcc * distFactor * (moving ? 0.58 : 1.0) * combatJitter),
+    );
     return r < chance;
   };
 
@@ -4820,13 +5381,30 @@ export function buildSentrySystem(
     hitDirX: number,
     hitDirZ: number,
     blastPower = 0,
+    isHeadshot = false,
+    ignoreSpawnGrace = false,
   ) => {
     if (kind === 'ija') {
       const ijaList = ijaEliteCompany.getUnitInfos();
       const iu = idx >= 0 && idx < ijaList.length ? ijaList[idx] : null;
       if (!iu || !iu.alive) return;
-      const killed = ijaEliteCompany.damageUnit(idx, dmg, hitDirX, hitDirZ, blastPower);
-      spawnBloodBurst(iu.x, iu.y + 1.1, iu.z, hitDirX, hitDirZ, killed ? 6 : 3, killed ? 1.15 : 0.85);
+      const killed = ijaEliteCompany.damageUnit(
+        idx,
+        dmg,
+        hitDirX,
+        hitDirZ,
+        blastPower,
+        isHeadshot,
+      );
+      spawnBloodBurst(
+        iu.x,
+        iu.y + (isHeadshot ? 1.52 : 1.1),
+        iu.z,
+        hitDirX,
+        hitDirZ,
+        killed ? (isHeadshot ? 8 : 6) : 3,
+        killed ? (isHeadshot ? 1.35 : 1.15) : 0.85,
+      );
       if (killed) {
         enemyKills += 1;
         onHitFlesh?.(true);
@@ -4849,7 +5427,7 @@ export function buildSentrySystem(
 
     if (kind === 'plane') {
       const airDmg = Math.max(22, Math.round(dmg * 0.85));
-      const killed = enemyAirNavySystem.damagePlane(idx, airDmg);
+      const killed = enemyAirNavySystem.damagePlane(idx, airDmg, ignoreSpawnGrace);
       if (killed) enemyKills += 1;
       onHitFlesh?.(killed);
       return;
@@ -4868,12 +5446,19 @@ export function buildSentrySystem(
         ? intruders[idx]
         : kind === 'guard' && idx >= 0 && idx < campGuards.length
           ? campGuards[idx]
-          : null;
+          : kind === 'lmg' && idx >= 0 && idx < enemyLmgGunners.length
+            ? enemyLmgGunners[idx]
+            : kind === 'artcrew' && idx >= 0 && idx < enemyArtCrew.length
+              ? enemyArtCrew[idx]
+              : null;
     if (!u || u.state !== 'alive') return;
-    u.hp = Math.max(0, u.hp - dmg);
+    const effectiveDmg = isHeadshot ? Math.max(dmg, 9999) : dmg;
+    u.hp = Math.max(0, u.hp - effectiveDmg);
     u.hitFlinch = 1.0;
 
     if (u.hp > 0) {
+      u.woundStage = Math.min(3, (u.woundStage ?? 0) + 1);
+      u.staggerTimer = Math.max(u.staggerTimer ?? 0, 0.65 + u.woundStage * 0.22);
       spawnBloodBurst(u.curX, u.curY + 1.1, u.curZ, hitDirX, hitDirZ, 4, 0.9);
       onHitFlesh?.(false);
       return;
@@ -4883,6 +5468,11 @@ export function buildSentrySystem(
     u.state = 'dead';
     u.corpseTimer = 0;
     u.fallT = 0;
+    const dKind = blastPower > 0 ? 'blast' : isHeadshot ? 'headshot' : 'body';
+    u.deathKind = dKind;
+    if (isHeadshot) {
+      u.fallDir = -1;
+    }
     u.poolIdx = -1;
     if (u.muzzleMesh) u.muzzleMesh.visible = false;
     if (u.rig.root.children[0]) u.rig.root.children[0].visible = false;
@@ -4896,13 +5486,31 @@ export function buildSentrySystem(
       u.velY = 4.4 + blastPower * 4.8;
       u.curY = Math.max(u.curY, 0.28);
       spawnBloodBurst(u.curX, 1.0, u.curZ, nx, nz, 8, 1.55);
-    } else {
-      u.velX = nx * 1.45;
-      u.velZ = nz * 1.45;
+    } else if (isHeadshot) {
+      u.velX = nx * 1.95;
+      u.velZ = nz * 1.95;
       u.velY = 0;
       u.poolIdx = spawnBloodPool(u.curX, u.curZ);
-      spawnBloodBurst(u.curX, 1.15, u.curZ, nx, nz, 6, 1.1);
+      spawnBloodBurst(u.curX, 1.52, u.curZ, nx, nz, 8, 1.32);
+    } else {
+      u.velX = nx * 0.78;
+      u.velZ = nz * 0.78;
+      u.velY = 0;
+      u.poolIdx = spawnBloodPool(u.curX, u.curZ);
+      spawnBloodBurst(u.curX, 1.12, u.curZ, nx, nz, 6, 1.08);
     }
+
+    if (!u.ragdoll) u.ragdoll = createEnemyRagdollState();
+    initEnemyRagdoll(
+      u.ragdoll,
+      u.rig,
+      u.curYaw,
+      nx,
+      nz,
+      dKind,
+      idx * 17.3 + enemyKills * 3.7 + u.curX * 1.9,
+      blastPower,
+    );
 
     enemyKills += 1;
     onHitFlesh?.(true);
@@ -5142,6 +5750,24 @@ export function buildSentrySystem(
             damageEnemy('guard', gi, infantryDmg, dx, dz, 1.65);
           }
         }
+        for (let li = 0; li < enemyLmgGunners.length; li++) {
+          const u = enemyLmgGunners[li];
+          if (u.state !== 'alive') continue;
+          const dx = u.curX - impactX;
+          const dz = u.curZ - impactZ;
+          if (dx * dx + dz * dz <= rSq) {
+            damageEnemy('lmg', li, infantryDmg, dx, dz, 1.65);
+          }
+        }
+        for (let ci = 0; ci < enemyArtCrew.length; ci++) {
+          const u = enemyArtCrew[ci];
+          if (u.state !== 'alive') continue;
+          const dx = u.curX - impactX;
+          const dz = u.curZ - impactZ;
+          if (dx * dx + dz * dz <= rSq) {
+            damageEnemy('artcrew', ci, infantryDmg, dx, dz, 1.65);
+          }
+        }
         enemyKills += enemyTankCompany.damageTanksInRadius(
           impactX,
           impactZ,
@@ -5155,6 +5781,23 @@ export function buildSentrySystem(
           infantryDmg,
           1.65,
         );
+        // Realistic danger-close friendly fire from friendly mortar shells!
+        let mortarHitAlly = false;
+        for (let fi = 0; fi < regularTroops.length; fi++) {
+          const s = regularTroops[fi];
+          if (s.state !== 'alive') continue;
+          const dx = s.curX - impactX;
+          const dz = s.curZ - impactZ;
+          const d2 = dx * dx + dz * dz;
+          if (d2 <= rSq) {
+            const falloff = 1 - Math.sqrt(d2) / Math.max(0.5, blastRadius + 0.5);
+            damageRegular(fi, Math.round(infantryDmg * 0.45 * Math.max(0.35, falloff)), dx, dz);
+            mortarHitAlly = true;
+          }
+        }
+        if (mortarHitAlly) {
+          chiangFfSeq += 1;
+        }
       },
     );
     const njShiftZ = nanjingFortress.getCurrentShiftZ();
@@ -5228,6 +5871,24 @@ export function buildSentrySystem(
           const dz = u.curZ - impactZ;
           if (dx * dx + dz * dz <= rSq) {
             damageEnemy('guard', g, dmg, dx, dz, 1.45);
+          }
+        }
+        for (let l = 0; l < enemyLmgGunners.length; l++) {
+          const u = enemyLmgGunners[l];
+          if (u.state !== 'alive') continue;
+          const dx = u.curX - impactX;
+          const dz = u.curZ - impactZ;
+          if (dx * dx + dz * dz <= rSq) {
+            damageEnemy('lmg', l, dmg, dx, dz, 1.45);
+          }
+        }
+        for (let c = 0; c < enemyArtCrew.length; c++) {
+          const u = enemyArtCrew[c];
+          if (u.state !== 'alive') continue;
+          const dx = u.curX - impactX;
+          const dz = u.curZ - impactZ;
+          if (dx * dx + dz * dz <= rSq) {
+            damageEnemy('artcrew', c, dmg, dx, dz, 1.45);
           }
         }
         enemyKills += enemyTankCompany.damageTanksInRadius(impactX, impactZ, radius + 1.5, Math.round(dmg * 1.25));
@@ -5424,6 +6085,24 @@ export function buildSentrySystem(
             damageEnemy('guard', g, 42, dx, dz, 0.6);
           }
         }
+        for (let l = 0; l < enemyLmgGunners.length; l++) {
+          const e = enemyLmgGunners[l];
+          if (e.state !== 'alive') continue;
+          const dx = e.curX - pool.x;
+          const dz = e.curZ - pool.z;
+          if (dx * dx + dz * dz <= initR2) {
+            damageEnemy('lmg', l, 42, dx, dz, 0.6);
+          }
+        }
+        for (let c = 0; c < enemyArtCrew.length; c++) {
+          const e = enemyArtCrew[c];
+          if (e.state !== 'alive') continue;
+          const dx = e.curX - pool.x;
+          const dz = e.curZ - pool.z;
+          if (dx * dx + dz * dz <= initR2) {
+            damageEnemy('artcrew', c, 42, dx, dz, 0.6);
+          }
+        }
         enemyKills += ijaEliteCompany.damageUnitsInRadius(pool.x, pool.z, 3.15, 44, 0.55);
         enemyKills += enemyTankCompany.damageTanksInRadius(pool.x, pool.z, 3.4, 34);
       }
@@ -5533,6 +6212,24 @@ export function buildSentrySystem(
             damageEnemy('guard', g, 16, dx * 0.1, dz * 0.1, 0.14);
           }
         }
+        for (let l = 0; l < enemyLmgGunners.length; l++) {
+          const e = enemyLmgGunners[l];
+          if (e.state !== 'alive') continue;
+          const dx = e.curX - pool.x;
+          const dz = e.curZ - pool.z;
+          if (dx * dx + dz * dz <= burnR2) {
+            damageEnemy('lmg', l, 16, dx * 0.1, dz * 0.1, 0.14);
+          }
+        }
+        for (let c = 0; c < enemyArtCrew.length; c++) {
+          const e = enemyArtCrew[c];
+          if (e.state !== 'alive') continue;
+          const dx = e.curX - pool.x;
+          const dz = e.curZ - pool.z;
+          if (dx * dx + dz * dz <= burnR2) {
+            damageEnemy('artcrew', c, 16, dx * 0.1, dz * 0.1, 0.14);
+          }
+        }
         enemyKills += ijaEliteCompany.damageUnitsInRadius(pool.x, pool.z, 3.15, 18, 0.14);
         enemyKills += enemyTankCompany.damageTanksInRadius(pool.x, pool.z, 3.45, 14);
       }
@@ -5589,6 +6286,24 @@ export function buildSentrySystem(
           const dz = u.curZ - impactZ;
           if (dx * dx + dz * dz <= rSq) {
             damageEnemy('guard', g, 120, dx, dz, 1.5);
+          }
+        }
+        for (let l = 0; l < enemyLmgGunners.length; l++) {
+          const u = enemyLmgGunners[l];
+          if (u.state !== 'alive') continue;
+          const dx = u.curX - impactX;
+          const dz = u.curZ - impactZ;
+          if (dx * dx + dz * dz <= rSq) {
+            damageEnemy('lmg', l, 120, dx, dz, 1.5);
+          }
+        }
+        for (let c = 0; c < enemyArtCrew.length; c++) {
+          const u = enemyArtCrew[c];
+          if (u.state !== 'alive') continue;
+          const dx = u.curX - impactX;
+          const dz = u.curZ - impactZ;
+          if (dx * dx + dz * dz <= rSq) {
+            damageEnemy('artcrew', c, 120, dx, dz, 1.5);
           }
         }
         enemyKills += enemyTankCompany.damageTanksInRadius(impactX, impactZ, blastRadius + 2.0, 165);
@@ -5916,7 +6631,7 @@ export function buildSentrySystem(
       },
       (kind, idx, dmg, dirX, dirZ) => {
         const dist = Math.hypot(dirX, dirZ);
-        if (!rollFriendlyHit(elapsedSec * 97 + idx * 13.7 + dmg, dist, 0.68, false)) {
+        if (!rollFriendlyHit(elapsedSec * 97 + idx * 13.7 + dmg, dist, 0.46, false)) {
           return;
         }
         if (kind === 'tank') {
@@ -6441,6 +7156,8 @@ export function buildSentrySystem(
     chiangJumpBufferTimer = Math.max(0, chiangJumpBufferTimer - dt);
 
     const chiangWeapon: ChiangWeaponType = chiangControl?.weapon ?? 'c96';
+    const chiangIsDeagle = chiangWeapon === 'deagle';
+    const chiangIsBenelliM4 = chiangWeapon === 'benelli_m4';
     const chiangIsAk = chiangWeapon === 'ak47';
     const chiangIsSovietAk = chiangWeapon === 'soviet_ak47';
     const chiangIsHuochong = chiangWeapon === 'huochong';
@@ -6450,6 +7167,7 @@ export function buildSentrySystem(
     const chiangIsMp40 = chiangWeapon === 'mp40';
     const chiangIsType73 = chiangWeapon === 'type73';
     const chiangIsTwoHanded =
+      chiangIsBenelliM4 ||
       chiangIsAk ||
       chiangIsSovietAk ||
       chiangIsHuochong ||
@@ -6458,6 +7176,8 @@ export function buildSentrySystem(
       chiangIsMp40 ||
       chiangIsType73;
     chiang.pistolGroup.visible = chiangWeapon === 'c96';
+    chiang.deagleGroup.visible = chiangIsDeagle;
+    chiang.benelliM4Group.visible = chiangIsBenelliM4;
     chiang.ak47Group.visible = chiangIsAk;
     chiang.sovietAk47Group.visible = chiangIsSovietAk;
     chiang.huochongGroup.visible = chiangIsHuochong;
@@ -6492,9 +7212,11 @@ export function buildSentrySystem(
                   ? 1.65
                   : chiangIsSten || chiangIsMp40
                     ? 1.5
-                    : chiangIsGlock
-                      ? 1.2
-                      : 1.25;
+                    : chiangIsDeagle
+                      ? 1.45
+                      : chiangIsGlock
+                        ? 1.2
+                        : 1.25;
       chiangReloadProgress = Math.min(1, chiangReloadProgress + dt / reloadDur);
     } else {
       chiangReloadProgress = 0;
@@ -6797,6 +7519,7 @@ export function buildSentrySystem(
         ex: number,
         baseY: number,
         ez: number,
+        headYOffset = 1.38,
       ) => {
         if (hLenSq < 1e-6) return;
         const toX = ex - chiangX;
@@ -6817,7 +7540,7 @@ export function buildSentrySystem(
         fpHitT = tHit;
         fpHitKind = kind;
         fpHitIdx = idx;
-        fpHitHeadshot = py >= baseY + 1.38;
+        fpHitHeadshot = py >= baseY + headYOffset;
         fpHitWall = false;
       };
 
@@ -6831,6 +7554,18 @@ export function buildSentrySystem(
         const e = campGuards[g];
         if (e.rig.root.visible && e.state === 'alive') {
           testInfantryRay('guard', g, e.curX, e.curY, e.curZ);
+        }
+      }
+      for (let l = 0; l < enemyLmgGunners.length; l++) {
+        const e = enemyLmgGunners[l];
+        if (e.rig.root.visible && e.state === 'alive') {
+          testInfantryRay('lmg', l, e.curX, e.curY - 0.16, e.curZ, 1.32);
+        }
+      }
+      for (let c = 0; c < enemyArtCrew.length; c++) {
+        const e = enemyArtCrew[c];
+        if (e.rig.root.visible && e.state === 'alive') {
+          testInfantryRay('artcrew', c, e.curX, e.curY, e.curZ);
         }
       }
       const ijaList = ijaEliteCompany.getUnitInfos();
@@ -6973,7 +7708,11 @@ export function buildSentrySystem(
                   ? 0.105
                   : chiangIsType73
                     ? 0.108
-                    : 0.14;
+                    : chiangIsBenelliM4
+                      ? 0.135
+                      : chiangIsDeagle
+                        ? 0.36
+                        : 0.14;
     let chiangSubShots = 0;
     while (!chiangReloading && (chiangFireHeld || chiangBurstLeft > 0) && elapsedSec >= chiangNextShotTime && chiangSubShots < 2) {
       chiangSubShots += 1;
@@ -6984,38 +7723,46 @@ export function buildSentrySystem(
       chiangBoltCycle = 1.0;
       chiangBoltHoldTimer = chiangIsHuochong
         ? 0.06
-        : chiangIsPpsh
-          ? 0.011
-          : chiangIsGlock
-            ? 0.02
-            : chiangIsSten || chiangIsMp40
-              ? 0.028
-              : chiangIsSovietAk
-                ? 0.038
-                : chiangIsAk
-                  ? 0.03
-                  : chiangIsType73
-                    ? 0.036
-                    : 0.045;
+        : chiangIsBenelliM4
+          ? 0.022
+          : chiangIsDeagle
+            ? 0.055
+            : chiangIsPpsh
+              ? 0.011
+              : chiangIsGlock
+                ? 0.02
+                : chiangIsSten || chiangIsMp40
+                  ? 0.028
+                  : chiangIsSovietAk
+                    ? 0.038
+                    : chiangIsAk
+                      ? 0.03
+                      : chiangIsType73
+                        ? 0.036
+                        : 0.045;
       // Preserve sub-frame cadence so 60fps rounding never drags down high-RPM SMGs like the PPSh-41
       chiangNextShotTime = Math.max(elapsedSec - chiangShotInterval, chiangNextShotTime) + chiangShotInterval;
       chiangFlashTimer = chiangIsHuochong
         ? 0.18
-        : chiangIsPpsh
-          ? 0.032
-          : chiangIsGlock
-            ? 0.044
-            : chiangIsMp40
-              ? 0.058
-              : chiangIsSten
-                ? 0.056
-                : chiangIsSovietAk
-                  ? 0.068
-                  : chiangIsAk
-                    ? 0.06
-                    : chiangIsType73
-                      ? 0.072
-                      : 0.085;
+        : chiangIsBenelliM4
+          ? 0.065
+          : chiangIsDeagle
+            ? 0.12
+            : chiangIsPpsh
+              ? 0.032
+              : chiangIsGlock
+                ? 0.044
+                : chiangIsMp40
+                  ? 0.058
+                  : chiangIsSten
+                    ? 0.056
+                    : chiangIsSovietAk
+                      ? 0.068
+                      : chiangIsAk
+                        ? 0.06
+                        : chiangIsType73
+                          ? 0.072
+                          : 0.085;
 
       const defaultRange = chiangIsType73
         ? 52
@@ -7023,17 +7770,21 @@ export function buildSentrySystem(
           ? 50
           : chiangIsAk
             ? 46
-            : chiangIsPpsh
-              ? 40
-              : chiangIsMp40
-                ? 39
-                : chiangIsSten
-                  ? 38
-                  : chiangIsHuochong
-                    ? 34
-                    : chiangIsGlock
-                      ? 32
-                      : 28;
+            : chiangIsDeagle
+              ? 44
+              : chiangIsPpsh
+                ? 40
+                : chiangIsMp40
+                  ? 39
+                  : chiangIsSten
+                    ? 38
+                    : chiangIsHuochong
+                      ? 34
+                      : chiangIsGlock
+                        ? 32
+                        : chiangIsBenelliM4
+                          ? 28
+                          : 28;
       let shotTargetX = chiangX + Math.sin(chiangYaw) * defaultRange;
       let shotTargetY = 1.12;
       let shotTargetZ = chiangZ + Math.cos(chiangYaw) * defaultRange;
@@ -7103,7 +7854,24 @@ export function buildSentrySystem(
         }
       }
 
-      const bolt = chiang.tracerBolts[chiangNextBoltIdx % chiang.tracerBolts.length];
+      const boltSlot = chiangNextBoltIdx % chiang.tracerBolts.length;
+      const rayOriginY = chiangShooterAim ? chiangEyeY : chiangY + 1.22;
+      if (findFriendlyHitOnRay(chiangX, rayOriginY, chiangZ, shotTargetX, shotTargetY, shotTargetZ, shotDist)) {
+        shotDist = _ffRayHit.t;
+        shotTargetX = _ffRayHit.x;
+        shotTargetY = _ffRayHit.y;
+        shotTargetZ = _ffRayHit.z;
+        shotKind = 'none';
+        shotIdx = -1;
+        shotHeadshot = false;
+        chiangBoltFriendlyIdx[boltSlot] = _ffRayHit.idx;
+        chiangBoltFriendlyHeadshot[boltSlot] = _ffRayHit.isHead ? 1 : 0;
+      } else {
+        chiangBoltFriendlyIdx[boltSlot] = -1;
+        chiangBoltFriendlyHeadshot[boltSlot] = 0;
+      }
+
+      const bolt = chiang.tracerBolts[boltSlot];
       chiangNextBoltIdx += 1;
       if (chiangFp) {
         // Launch tracer from exact FP weapon barrel tip (centered when ADS, lower-right when hip-firing)
@@ -7142,41 +7910,49 @@ export function buildSentrySystem(
         chiang.rig.root.updateMatrixWorld(true);
         const activeMuzzleAnchor = chiangIsHuochong
           ? chiang.huochongMuzzleAnchor
-          : chiangIsType73
-            ? chiang.type73MuzzleAnchor
-            : chiangIsSovietAk
-              ? chiang.sovietAk47MuzzleAnchor
-              : chiangIsAk
-                ? chiang.ak47MuzzleAnchor
-                : chiangIsPpsh
-                  ? chiang.ppshMuzzleAnchor
-                  : chiangIsMp40
-                    ? chiang.mp40MuzzleAnchor
-                    : chiangIsSten
-                      ? chiang.stenMuzzleAnchor
-                      : chiangIsGlock
-                        ? chiang.glock18MuzzleAnchor
-                        : chiang.pistolMuzzleAnchor;
+          : chiangIsBenelliM4
+            ? chiang.benelliM4MuzzleAnchor
+            : chiangIsDeagle
+              ? chiang.deagleMuzzleAnchor
+              : chiangIsType73
+                ? chiang.type73MuzzleAnchor
+                : chiangIsSovietAk
+                  ? chiang.sovietAk47MuzzleAnchor
+                  : chiangIsAk
+                    ? chiang.ak47MuzzleAnchor
+                    : chiangIsPpsh
+                      ? chiang.ppshMuzzleAnchor
+                      : chiangIsMp40
+                        ? chiang.mp40MuzzleAnchor
+                        : chiangIsSten
+                          ? chiang.stenMuzzleAnchor
+                          : chiangIsGlock
+                            ? chiang.glock18MuzzleAnchor
+                            : chiang.pistolMuzzleAnchor;
         activeMuzzleAnchor.getWorldPosition(bolt.startPos);
 
-        // Eject a gleaming world-space brass shell casing from Chiang's active 3rd-person weapon breech!
+        // Eject a gleaming world-space shell casing from Chiang's active 3rd-person weapon breech!
         const activeEjectAnchor = chiangIsHuochong
           ? chiang.huochongEjectAnchor
-          : chiangIsType73
-            ? chiang.type73EjectAnchor
-            : chiangIsSovietAk
-              ? chiang.sovietAk47EjectAnchor
-              : chiangIsAk
-                ? chiang.ak47EjectAnchor
-                : chiangIsPpsh
-                  ? chiang.ppshEjectAnchor
-                  : chiangIsMp40
-                    ? chiang.mp40EjectAnchor
-                    : chiangIsSten
-                      ? chiang.stenEjectAnchor
-                      : chiangIsGlock
-                        ? chiang.glock18EjectAnchor
-                        : chiang.c96EjectAnchor;
+          : chiangIsBenelliM4
+            ? chiang.benelliM4EjectAnchor
+            : chiangIsDeagle
+              ? chiang.deagleEjectAnchor
+              : chiangIsType73
+                ? chiang.type73EjectAnchor
+                : chiangIsSovietAk
+                  ? chiang.sovietAk47EjectAnchor
+                  : chiangIsAk
+                    ? chiang.ak47EjectAnchor
+                    : chiangIsPpsh
+                      ? chiang.ppshEjectAnchor
+                      : chiangIsMp40
+                        ? chiang.mp40EjectAnchor
+                        : chiangIsSten
+                          ? chiang.stenEjectAnchor
+                          : chiangIsGlock
+                            ? chiang.glock18EjectAnchor
+                            : chiang.c96EjectAnchor;
         activeEjectAnchor.getWorldPosition(_ejectWorldPos);
         const rightX = -Math.cos(chiangYaw);
         const rightZ = Math.sin(chiangYaw);
@@ -7185,6 +7961,26 @@ export function buildSentrySystem(
         const j = Math.sin(chiangShotSeq * 4.7);
         if (chiangIsHuochong) {
           // Ming hand-cannon fires muzzle-loaded black powder (no brass casing eject)
+        } else if (chiangIsBenelliM4) {
+          spawnWorldShellCasing(
+            _ejectWorldPos.x,
+            _ejectWorldPos.y,
+            _ejectWorldPos.z,
+            rightX * (3.25 + j * 0.45) + fwdX * 0.25,
+            2.15 + j * 0.3,
+            rightZ * (3.25 + j * 0.45) + fwdZ * 0.25,
+            1.65,
+          );
+        } else if (chiangIsDeagle) {
+          spawnWorldShellCasing(
+            _ejectWorldPos.x,
+            _ejectWorldPos.y,
+            _ejectWorldPos.z,
+            rightX * (2.9 + j * 0.45) + fwdX * 0.25,
+            2.35 + j * 0.3,
+            rightZ * (2.9 + j * 0.45) + fwdZ * 0.25,
+            1.38,
+          );
         } else if (chiangIsType73) {
           spawnWorldShellCasing(
             _ejectWorldPos.x,
@@ -7273,6 +8069,135 @@ export function buildSentrySystem(
       bolt.targetIdx = shotIdx;
       bolt.mesh.visible = true;
 
+      // Benelli M4 Super 90 12-gauge 6 extra buckshot spread pellets (7 total per blast!)
+      if (chiangIsBenelliM4) {
+        const originX = bolt.startPos.x;
+        const originY = bolt.startPos.y;
+        const originZ = bolt.startPos.z;
+        const bdx = shotTargetX - originX;
+        const bdy = shotTargetY - originY;
+        const bdz = shotTargetZ - originZ;
+        const bLen = Math.max(0.5, Math.hypot(bdx, bdy, bdz));
+        const ndx = bdx / bLen;
+        const ndy = bdy / bLen;
+        const ndz = bdz / bLen;
+        // Orthonormal spread basis perpendicular to shot direction
+        const rx = -ndz;
+        const rz = ndx;
+        const rLen = Math.max(0.001, Math.hypot(rx, rz));
+        const rightBX = rx / rLen;
+        const rightBZ = rz / rLen;
+        const spreadAngle = chiangAiming ? 0.032 : 0.052;
+        const pelletRange = Math.min(28, bLen + 2);
+        for (let p = 0; p < 6; p++) {
+          const theta = (p / 6) * Math.PI * 2 + chiangShotSeq * 0.7;
+          const ringScale = p % 2 === 0 ? 1.0 : 0.62;
+          const sx = Math.cos(theta) * spreadAngle * ringScale;
+          const sy = Math.sin(theta) * spreadAngle * ringScale;
+          const ptx = originX + (ndx + rightBX * sx) * pelletRange;
+          const pty = Math.max(0.1, originY + (ndy + sy) * pelletRange);
+          const ptz = originZ + (ndz + rightBZ * sx) * pelletRange;
+          const pb = chiang.tracerBolts[chiangNextBoltIdx % chiang.tracerBolts.length];
+          chiangNextBoltIdx += 1;
+          pb.startPos.set(originX, originY, originZ);
+          pb.endPos.set(ptx, pty, ptz);
+          pb.startTime = elapsedSec;
+          pb.flightDur = chiangFp ? 0.052 : 0.095;
+          pb.active = true;
+          pb.hitApplied = false;
+          pb.isHeadshot = false;
+          pb.targetKind = shotKind;
+          pb.targetIdx = shotIdx;
+          pb.mesh.visible = true;
+        }
+        // Real buckshot cone damage splash hits other enemies standing beside the target!
+        for (let ri = 0; ri < intruders.length; ri++) {
+          const eu = intruders[ri];
+          if (eu.state !== 'alive') continue;
+          if (shotKind === 'raider' && shotIdx === ri) continue;
+          const ex = eu.curX - originX;
+          const ez = eu.curZ - originZ;
+          const proj = ex * ndx + ez * ndz;
+          if (proj < 0.8 || proj > 26) continue;
+          const lat = Math.abs(ex * rightBX + ez * rightBZ);
+          if (lat <= proj * spreadAngle + 0.85) {
+            damageEnemy('raider', ri, 58, ex, ez);
+          }
+        }
+        for (let gi = 0; gi < campGuards.length; gi++) {
+          const eu = campGuards[gi];
+          if (eu.state !== 'alive') continue;
+          if (shotKind === 'guard' && shotIdx === gi) continue;
+          const ex = eu.curX - originX;
+          const ez = eu.curZ - originZ;
+          const proj = ex * ndx + ez * ndz;
+          if (proj < 0.8 || proj > 26) continue;
+          const lat = Math.abs(ex * rightBX + ez * rightBZ);
+          if (lat <= proj * spreadAngle + 0.85) {
+            damageEnemy('guard', gi, 58, ex, ez);
+          }
+        }
+        for (let li = 0; li < enemyLmgGunners.length; li++) {
+          const eu = enemyLmgGunners[li];
+          if (eu.state !== 'alive') continue;
+          if (shotKind === 'lmg' && shotIdx === li) continue;
+          const ex = eu.curX - originX;
+          const ez = eu.curZ - originZ;
+          const proj = ex * ndx + ez * ndz;
+          if (proj < 0.8 || proj > 26) continue;
+          const lat = Math.abs(ex * rightBX + ez * rightBZ);
+          if (lat <= proj * spreadAngle + 0.85) {
+            damageEnemy('lmg', li, 58, ex, ez);
+          }
+        }
+        for (let ci = 0; ci < enemyArtCrew.length; ci++) {
+          const eu = enemyArtCrew[ci];
+          if (eu.state !== 'alive') continue;
+          if (shotKind === 'artcrew' && shotIdx === ci) continue;
+          const ex = eu.curX - originX;
+          const ez = eu.curZ - originZ;
+          const proj = ex * ndx + ez * ndz;
+          if (proj < 0.8 || proj > 26) continue;
+          const lat = Math.abs(ex * rightBX + ez * rightBZ);
+          if (lat <= proj * spreadAngle + 0.85) {
+            damageEnemy('artcrew', ci, 58, ex, ez);
+          }
+        }
+        const ijaList = ijaEliteCompany.getUnitInfos();
+        for (let ii = 0; ii < ijaList.length; ii++) {
+          const iu = ijaList[ii];
+          if (!iu.alive) continue;
+          if (shotKind === 'ija' && shotIdx === ii) continue;
+          const ex = iu.x - originX;
+          const ez = iu.z - originZ;
+          const proj = ex * ndx + ez * ndz;
+          if (proj < 0.8 || proj > 26) continue;
+          const lat = Math.abs(ex * rightBX + ez * rightBZ);
+          if (lat <= proj * spreadAngle + 0.85) {
+            damageEnemy('ija', ii, 58, ex, ez);
+          }
+        }
+        // Realistic buckshot cone friendly-fire hazard for allies standing right in front of the muzzle!
+        let buckHitAlly = false;
+        for (let fi = 0; fi < regularTroops.length; fi++) {
+          const s = regularTroops[fi];
+          if (s.state !== 'alive') continue;
+          if (chiangBoltFriendlyIdx[boltSlot] === fi) continue;
+          const ex = s.curX - originX;
+          const ez = s.curZ - originZ;
+          const proj = ex * ndx + ez * ndz;
+          if (proj < 0.8 || proj > 22) continue;
+          const lat = Math.abs(ex * rightBX + ez * rightBZ);
+          if (lat <= proj * spreadAngle + 0.65) {
+            damageRegular(fi, 24, ex, ez);
+            buckHitAlly = true;
+          }
+        }
+        if (buckHitAlly) {
+          chiangFfSeq += 1;
+        }
+      }
+
       if (onChiangShot) {
         onChiangShot(chiangWeapon);
       } else {
@@ -7312,6 +8237,8 @@ export function buildSentrySystem(
     const effBolt3p = Math.max(chiangBoltCycle, relBolt3p);
 
     chiang.c96Bolt.position.z = 0.045 - (chiangWeapon === 'c96' ? effBolt3p * 0.072 : 0);
+    chiang.deagleSlide.position.z = 0.012 - (chiangIsDeagle ? effBolt3p * 0.072 : 0);
+    chiang.benelliM4Bolt.position.z = 0.098 - (chiangIsBenelliM4 ? effBolt3p * 0.084 : 0);
     chiang.ak47Bolt.position.z = 0.11 - (chiangIsAk ? effBolt3p * 0.088 : 0);
     chiang.sovietAk47Bolt.position.z = 0.095 - (chiangIsSovietAk ? effBolt3p * 0.094 : 0);
     chiang.stenBolt.position.z = 0.05 - (chiangIsSten ? effBolt3p * 0.078 : 0);
@@ -7320,7 +8247,7 @@ export function buildSentrySystem(
     chiang.mp40Bolt.position.z = 0.048 - (chiangIsMp40 ? effBolt3p * 0.075 : 0);
     chiang.type73Bolt.position.z = 0.02 - (chiangIsType73 ? effBolt3p * 0.086 : 0);
 
-    // Rock-and-lock 3rd-person Soviet AK-47 curved banana magazine reload motion!
+    // Rock-and-lock 3rd-person Soviet AK-47 magazine, drop/insert Desert Eagle mag, & thumb-feed Benelli M4 shell!
     if (chiangReloading && chiangIsSovietAk) {
       const mUnload = relSS(0.12, 0.28, relP);
       const mGone = relSS(0.26, 0.42, relP);
@@ -7334,9 +8261,25 @@ export function buildSentrySystem(
       chiang.sovietAk47Mag.position.set(0, -0.01, 0.152);
       chiang.sovietAk47Mag.rotation.set(0, 0, 0);
     }
+    if (chiangReloading && chiangIsDeagle) {
+      const mDrop = relSS(0.22, 0.4, relP) * (1 - relSS(0.5, 0.68, relP));
+      chiang.deagleMag.position.set(0, -0.098 - 0.2 * mDrop, -0.03 + 0.05 * mDrop);
+    } else {
+      chiang.deagleMag.position.set(0, -0.098, -0.03);
+    }
+    if (chiangReloading && chiangIsBenelliM4 && relP > 0.12 && relP < 0.72) {
+      const feedCycle = ((relP - 0.12) / 0.3) % 1;
+      const lift = Math.sin(feedCycle * Math.PI);
+      chiang.benelliM4ReloadShell.visible = true;
+      chiang.benelliM4ReloadShell.position.set(0, -0.088 + lift * 0.072, 0.065 + lift * 0.055);
+    } else {
+      chiang.benelliM4ReloadShell.visible = false;
+    }
 
     // Update Chiang's active weapon muzzle flash & golden tracer bolts
     chiang.pistolMuzzleFlash.visible = !chiangFp && chiangWeapon === 'c96' && chiangFlashTimer > 0;
+    chiang.deagleMuzzleFlash.visible = !chiangFp && chiangIsDeagle && chiangFlashTimer > 0;
+    chiang.benelliM4MuzzleFlash.visible = !chiangFp && chiangIsBenelliM4 && chiangFlashTimer > 0;
     chiang.ak47MuzzleFlash.visible = !chiangFp && chiangIsAk && chiangFlashTimer > 0;
     chiang.sovietAk47MuzzleFlash.visible = !chiangFp && chiangIsSovietAk && chiangFlashTimer > 0;
     chiang.huochongMuzzleFlash.visible = !chiangFp && chiangIsHuochong && chiangFlashTimer > 0;
@@ -7349,90 +8292,110 @@ export function buildSentrySystem(
       if (!chiangFp) {
         const maxF = chiangIsHuochong
           ? 0.18
-          : chiangIsPpsh
-            ? 0.032
-            : chiangIsGlock
-              ? 0.044
-              : chiangIsMp40
-                ? 0.058
-                : chiangIsSten
-                  ? 0.056
-                  : chiangIsSovietAk
-                    ? 0.068
-                    : chiangIsAk
-                      ? 0.068
-                      : chiangIsType73
-                        ? 0.072
-                        : 0.085;
+          : chiangIsBenelliM4
+            ? 0.13
+            : chiangIsDeagle
+              ? 0.12
+              : chiangIsPpsh
+                ? 0.032
+                : chiangIsGlock
+                  ? 0.044
+                  : chiangIsMp40
+                    ? 0.058
+                    : chiangIsSten
+                      ? 0.056
+                      : chiangIsSovietAk
+                        ? 0.068
+                        : chiangIsAk
+                          ? 0.068
+                          : chiangIsType73
+                            ? 0.072
+                            : 0.085;
         const fs =
           (chiangIsHuochong
             ? 1.48
-            : chiangIsType73
-              ? 1.06
-              : chiangIsSovietAk
-                ? 1.04
-                : chiangIsAk
-                  ? 0.95
-                  : chiangIsPpsh
-                    ? 0.9
-                    : chiangIsSten || chiangIsMp40
-                      ? 0.88
-                      : chiangIsGlock
-                        ? 0.82
-                        : 0.85) +
+            : chiangIsBenelliM4
+              ? 1.44
+              : chiangIsDeagle
+                ? 1.32
+                : chiangIsType73
+                  ? 1.06
+                  : chiangIsSovietAk
+                    ? 1.04
+                    : chiangIsAk
+                      ? 0.95
+                      : chiangIsPpsh
+                        ? 0.9
+                        : chiangIsSten || chiangIsMp40
+                          ? 0.88
+                          : chiangIsGlock
+                            ? 0.82
+                            : 0.85) +
           (chiangFlashTimer / maxF) * 0.45;
         const activeFlash = chiangIsHuochong
           ? chiang.huochongMuzzleFlash
-          : chiangIsType73
-            ? chiang.type73MuzzleFlash
-            : chiangIsSovietAk
-              ? chiang.sovietAk47MuzzleFlash
-              : chiangIsAk
-                ? chiang.ak47MuzzleFlash
-                : chiangIsPpsh
-                  ? chiang.ppshMuzzleFlash
-                  : chiangIsMp40
-                    ? chiang.mp40MuzzleFlash
-                    : chiangIsSten
-                      ? chiang.stenMuzzleFlash
-                      : chiangIsGlock
-                        ? chiang.glock18MuzzleFlash
-                        : chiang.pistolMuzzleFlash;
+          : chiangIsBenelliM4
+            ? chiang.benelliM4MuzzleFlash
+            : chiangIsDeagle
+              ? chiang.deagleMuzzleFlash
+              : chiangIsType73
+                ? chiang.type73MuzzleFlash
+                : chiangIsSovietAk
+                  ? chiang.sovietAk47MuzzleFlash
+                  : chiangIsAk
+                    ? chiang.ak47MuzzleFlash
+                    : chiangIsPpsh
+                      ? chiang.ppshMuzzleFlash
+                      : chiangIsMp40
+                        ? chiang.mp40MuzzleFlash
+                        : chiangIsSten
+                          ? chiang.stenMuzzleFlash
+                          : chiangIsGlock
+                            ? chiang.glock18MuzzleFlash
+                            : chiang.pistolMuzzleFlash;
         activeFlash.scale.set(fs, fs, fs);
         const activeAnchor = chiangIsHuochong
           ? chiang.huochongMuzzleAnchor
-          : chiangIsType73
-            ? chiang.type73MuzzleAnchor
-            : chiangIsSovietAk
-              ? chiang.sovietAk47MuzzleAnchor
-              : chiangIsAk
-                ? chiang.ak47MuzzleAnchor
-                : chiangIsPpsh
-                  ? chiang.ppshMuzzleAnchor
-                  : chiangIsMp40
-                    ? chiang.mp40MuzzleAnchor
-                    : chiangIsSten
-                      ? chiang.stenMuzzleAnchor
-                      : chiangIsGlock
-                        ? chiang.glock18MuzzleAnchor
-                        : chiang.pistolMuzzleAnchor;
+          : chiangIsBenelliM4
+            ? chiang.benelliM4MuzzleAnchor
+            : chiangIsDeagle
+              ? chiang.deagleMuzzleAnchor
+              : chiangIsType73
+                ? chiang.type73MuzzleAnchor
+                : chiangIsSovietAk
+                  ? chiang.sovietAk47MuzzleAnchor
+                  : chiangIsAk
+                    ? chiang.ak47MuzzleAnchor
+                    : chiangIsPpsh
+                      ? chiang.ppshMuzzleAnchor
+                      : chiangIsMp40
+                        ? chiang.mp40MuzzleAnchor
+                        : chiangIsSten
+                          ? chiang.stenMuzzleAnchor
+                          : chiangIsGlock
+                            ? chiang.glock18MuzzleAnchor
+                            : chiang.pistolMuzzleAnchor;
         activeAnchor.getWorldPosition(muzzleWorld);
       } else {
         const fpFlashFwd = chiangIsType73
           ? 1.04
-          : chiangIsSovietAk || chiangIsAk
-            ? 0.92
-            : chiangIsPpsh
-              ? 0.86
-              : chiangIsMp40
-                ? 0.84
-                : chiangIsSten
-                  ? 0.82
-                  : chiangIsHuochong
-                    ? 0.88
-                    : chiangIsGlock
-                      ? 0.72
-                      : 0.75;
+          : chiangIsBenelliM4
+            ? 0.96
+            : chiangIsSovietAk || chiangIsAk
+              ? 0.92
+              : chiangIsPpsh
+                ? 0.86
+                : chiangIsMp40
+                  ? 0.84
+                  : chiangIsSten
+                    ? 0.82
+                    : chiangIsHuochong
+                      ? 0.88
+                      : chiangIsDeagle
+                        ? 0.78
+                        : chiangIsGlock
+                          ? 0.72
+                          : 0.75;
         muzzleWorld.set(
           chiangX + fpAimDirX * fpFlashFwd,
           chiangEyeY - 0.12 + fpAimDirY * fpFlashFwd,
@@ -7441,19 +8404,23 @@ export function buildSentrySystem(
       }
       const flashInt = chiangIsHuochong
         ? 26.0
-        : chiangIsType73
-          ? 17.5
-          : chiangIsSovietAk
-            ? 16.5
-            : chiangIsAk
-              ? 15.0
-              : chiangIsPpsh
-                ? 14.0
-                : chiangIsSten || chiangIsMp40
-                  ? 13.5
-                  : chiangIsGlock
-                    ? 12.5
-                    : 12.0;
+        : chiangIsBenelliM4
+          ? 23.0
+          : chiangIsDeagle
+            ? 20.5
+            : chiangIsType73
+              ? 17.5
+              : chiangIsSovietAk
+                ? 16.5
+                : chiangIsAk
+                  ? 15.0
+                  : chiangIsPpsh
+                    ? 14.0
+                    : chiangIsSten || chiangIsMp40
+                      ? 13.5
+                      : chiangIsGlock
+                        ? 12.5
+                        : 12.0;
       if (flashInt > bestFlashIntensity) {
         bestFlashIntensity = flashInt;
         bestFlashX = muzzleWorld.x;
@@ -7464,21 +8431,25 @@ export function buildSentrySystem(
 
     const chiangShotDmg = chiangIsHuochong
       ? 240
-      : chiangIsSovietAk
-        ? 92
-        : chiangIsType73
-          ? 86
-          : chiangIsAk
-            ? 78
-            : chiangIsMp40
-              ? 58
-              : chiangIsPpsh
-                ? 44
-                : chiangIsSten
-                  ? 52
-                  : chiangIsGlock
-                    ? 46
-                    : 62;
+      : chiangIsDeagle
+        ? 165
+        : chiangIsBenelliM4
+          ? 36
+          : chiangIsSovietAk
+            ? 92
+            : chiangIsType73
+              ? 86
+              : chiangIsAk
+                ? 78
+                : chiangIsMp40
+                  ? 58
+                  : chiangIsPpsh
+                    ? 44
+                    : chiangIsSten
+                      ? 52
+                      : chiangIsGlock
+                        ? 46
+                        : 62;
     for (let cb = 0; cb < chiang.tracerBolts.length; cb++) {
       const bolt = chiang.tracerBolts[cb];
       if (!bolt.active) continue;
@@ -7486,11 +8457,43 @@ export function buildSentrySystem(
       const dur = bolt.flightDur;
       if (age >= dur * 0.76 && !bolt.hitApplied) {
         bolt.hitApplied = true;
-        if (bolt.targetKind !== 'none') {
+        const ffIdx = chiangBoltFriendlyIdx[cb];
+        if (ffIdx >= 0) {
+          const isFfHead = chiangBoltFriendlyHeadshot[cb] === 1;
+          chiangBoltFriendlyIdx[cb] = -1;
+          chiangBoltFriendlyHeadshot[cb] = 0;
+          const s = ffIdx < regularTroops.length ? regularTroops[ffIdx] : null;
+          if (s && s.state === 'alive') {
+            const ffDmg = Math.round(chiangShotDmg * (isFfHead ? 2.2 : 0.9));
+            damageRegular(ffIdx, ffDmg, s.curX - chiangX, s.curZ - chiangZ);
+            chiangFfSeq += 1;
+          }
+          spawnChiangImpactSpark(bolt.endPos.x, bolt.endPos.y, bolt.endPos.z, true);
+        } else if (bolt.targetKind !== 'none') {
           const u = getEnemyUnit(bolt.targetKind, bolt.targetIdx);
           if (u && u.state === 'alive') {
-            const finalDmg = bolt.isHeadshot ? Math.round(chiangShotDmg * 1.85) : chiangShotDmg;
-            damageEnemy(bolt.targetKind, bolt.targetIdx, finalDmg, u.curX - chiangX, u.curZ - chiangZ);
+            const isInfantry =
+              bolt.targetKind === 'raider' ||
+              bolt.targetKind === 'guard' ||
+              bolt.targetKind === 'lmg' ||
+              bolt.targetKind === 'artcrew' ||
+              bolt.targetKind === 'ija';
+            const finalDmg =
+              bolt.isHeadshot && isInfantry
+                ? 9999
+                : bolt.isHeadshot
+                  ? Math.round(chiangShotDmg * 1.85)
+                  : chiangShotDmg;
+            damageEnemy(
+              bolt.targetKind,
+              bolt.targetIdx,
+              finalDmg,
+              u.curX - chiangX,
+              u.curZ - chiangZ,
+              0,
+              bolt.isHeadshot && isInfantry,
+              true,
+            );
             chiangHitSeq += 1;
             chiangLastHeadshot = bolt.isHeadshot;
           }
@@ -7527,6 +8530,30 @@ export function buildSentrySystem(
               damageEnemy('guard', gi, Math.round(180 * Math.max(0.35, falloff)), dx, dz);
             }
           }
+          for (let li = 0; li < enemyLmgGunners.length; li++) {
+            const eu = enemyLmgGunners[li];
+            if (eu.state !== 'alive') continue;
+            if (bolt.targetKind === 'lmg' && bolt.targetIdx === li) continue;
+            const dx = eu.curX - bx;
+            const dz = eu.curZ - bz;
+            const dSq = dx * dx + dz * dz;
+            if (dSq <= blastSq) {
+              const falloff = 1 - Math.sqrt(dSq) / 4.2;
+              damageEnemy('lmg', li, Math.round(180 * Math.max(0.35, falloff)), dx, dz);
+            }
+          }
+          for (let ci = 0; ci < enemyArtCrew.length; ci++) {
+            const eu = enemyArtCrew[ci];
+            if (eu.state !== 'alive') continue;
+            if (bolt.targetKind === 'artcrew' && bolt.targetIdx === ci) continue;
+            const dx = eu.curX - bx;
+            const dz = eu.curZ - bz;
+            const dSq = dx * dx + dz * dz;
+            if (dSq <= blastSq) {
+              const falloff = 1 - Math.sqrt(dSq) / 4.2;
+              damageEnemy('artcrew', ci, Math.round(180 * Math.max(0.35, falloff)), dx, dz);
+            }
+          }
           const ijaList = ijaEliteCompany.getUnitInfos();
           for (let ii = 0; ii < ijaList.length; ii++) {
             const iu = ijaList[ii];
@@ -7552,6 +8579,23 @@ export function buildSentrySystem(
               const falloff = 1 - Math.sqrt(dSq) / 6.0;
               damageEnemy('tank', ti, Math.round(180 * Math.max(0.35, falloff)), dx, dz);
             }
+          }
+          // Friendly fire splash inside the 3.8m black-powder blast radius
+          let blastHitAlly = false;
+          for (let fi = 0; fi < regularTroops.length; fi++) {
+            const s = regularTroops[fi];
+            if (s.state !== 'alive') continue;
+            const dx = s.curX - bx;
+            const dz = s.curZ - bz;
+            const dSq = dx * dx + dz * dz;
+            if (dSq <= blastSq) {
+              const falloff = 1 - Math.sqrt(dSq) / 4.2;
+              damageRegular(fi, Math.round(95 * Math.max(0.3, falloff)), dx, dz);
+              blastHitAlly = true;
+            }
+          }
+          if (blastHitAlly) {
+            chiangFfSeq += 1;
           }
           spawnChiangImpactSpark(bx, bolt.endPos.y + 0.3, bz, true);
         }
@@ -7779,115 +8823,113 @@ export function buildSentrySystem(
     let lForeX = -0.42;
 
     if (chiangIsTwoHanded) {
-      // Exact solved right-shoulder-welded two-handed stance:
-      // Buttstock physically braced in TRUE RIGHT shoulder pocket (-X), left gloved hand locked onto the handguard across chest, head counter-rotated straight downrange!
+      // Straight, level shoulder-welded two-handed stance (zero sideways cant on weapon!)
       if (chiangEngaged) {
-        tTorsoY = -0.46;
-        tTorsoZ = 0.03;
-        tHeadX = 0.09 - shotKick3p * 0.22;
-        tHeadY = 0.46;
-        tHeadZ = -0.09;
-        rArmX = -0.98 - shotKick3p * 0.45;
-        rArmY = 0.0;
-        rArmZ = 0.58;
-        rForeX = -0.46 - shotKick3p * 0.35;
-        lArmX = -1.22 - shotKick3p * 0.36;
-        lArmY = 0.52;
-        lArmZ = -0.46;
-        lForeX = -0.08;
-        chiang.rig.torso.rotation.x -= shotKick3p * 0.14;
+        tTorsoY = -0.18;
+        tTorsoZ = 0;
+        tHeadX = 0.06 - shotKick3p * 0.18;
+        tHeadY = 0.18;
+        tHeadZ = 0;
+        rArmX = -1.04 - shotKick3p * 0.42;
+        rArmY = 0.18;
+        rArmZ = 0.02;
+        rForeX = -0.44 - shotKick3p * 0.3;
+        lArmX = -1.18 - shotKick3p * 0.34;
+        lArmY = 0.42;
+        lArmZ = -0.28;
+        lForeX = -0.18;
+        chiang.rig.torso.rotation.x -= shotKick3p * 0.12;
       } else if (chiangSprinting && chiangMoving) {
-        // Cross-chest high-retention sprint carry with both hands locked tightly on rifle (hand gap ~5cm)
-        tTorsoY = -0.24;
-        tTorsoZ = 0.03;
+        // Upright high-retention sprint carry with gun held straight & level
+        tTorsoY = -0.12;
+        tTorsoZ = 0;
         tHeadX = -0.04;
-        tHeadY = 0.24;
+        tHeadY = 0.12;
         rArmX = -0.84 + strideBob * 0.06;
-        rArmY = 0.01;
-        rArmZ = 0.65;
-        rForeX = -0.26 - strideBounce * 0.04;
-        lArmX = -1.2 + strideBob * 0.06;
-        lArmY = 0.08;
-        lArmZ = -0.17;
-        lForeX = -0.1;
+        rArmY = 0.12;
+        rArmZ = 0.04;
+        rForeX = -0.34 - strideBounce * 0.04;
+        lArmX = -1.12 + strideBob * 0.06;
+        lArmY = 0.24;
+        lArmZ = -0.22;
+        lForeX = -0.2;
       } else {
-        // Right-shoulder-welded Low-Ready patrol stance (both hands braced on gun, muzzle angled down ~10°)
-        tTorsoY = -0.36;
-        tTorsoZ = 0.02;
-        tHeadX = 0.04;
-        tHeadY = 0.36;
-        tHeadZ = -0.04;
-        rArmX = -0.84 + breathSway + strideBob * 0.04;
-        rArmY = 0.0;
-        rArmZ = 0.52;
-        rForeX = -0.34 - strideBounce * 0.03;
-        lArmX = -1.16 + breathSway * 0.75 + strideBob * 0.04;
-        lArmY = 0.28;
-        lArmZ = -0.46;
-        lForeX = -0.08;
+        // Level low-ready patrol stance (upright barrel, straight downrange)
+        tTorsoY = -0.14;
+        tTorsoZ = 0;
+        tHeadX = 0.03;
+        tHeadY = 0.14;
+        tHeadZ = 0;
+        rArmX = -0.92 + breathSway + strideBob * 0.04;
+        rArmY = 0.14;
+        rArmZ = 0.02;
+        rForeX = -0.42 - strideBounce * 0.03;
+        lArmX = -1.12 + breathSway * 0.75 + strideBob * 0.04;
+        lArmY = 0.32;
+        lArmZ = -0.26;
+        lForeX = -0.18;
       }
     } else if (chiangEngaged) {
-      // Tactical Weaver / Isosceles handgun stance (left glove cupped onto right grip when flag is stowed)
+      // Straight upright handgun Weaver / Isosceles stance (zero sideways roll!)
       const oneHandFlag = chiangHoldFlag;
-      tTorsoY = oneHandFlag ? -0.2 : -0.16;
-      tHeadX = 0.06 - shotKick3p * 0.2;
-      tHeadY = oneHandFlag ? 0.2 : 0.16;
-      tHeadZ = oneHandFlag ? -0.03 : -0.04;
-      rArmX = (oneHandFlag ? -1.42 : -1.01) - shotKick3p * 0.85;
-      rArmY = oneHandFlag ? 0.08 : -0.01;
-      rArmZ = oneHandFlag ? 0.1 : 0.26;
-      rForeX = (oneHandFlag ? -0.12 : -0.55) - shotKick3p * 0.38;
-      chiang.rig.torso.rotation.x -= shotKick3p * 0.14;
+      tTorsoY = oneHandFlag ? -0.12 : -0.1;
+      tHeadX = 0.05 - shotKick3p * 0.18;
+      tHeadY = oneHandFlag ? 0.12 : 0.1;
+      tHeadZ = 0;
+      rArmX = (oneHandFlag ? -1.36 : -1.04) - shotKick3p * 0.78;
+      rArmY = oneHandFlag ? 0.12 : 0.1;
+      rArmZ = 0.0;
+      rForeX = (oneHandFlag ? -0.12 : -0.44) - shotKick3p * 0.34;
+      chiang.rig.torso.rotation.x -= shotKick3p * 0.12;
       if (oneHandFlag) {
         lArmX = -0.94 + strideBob * 0.05;
         lArmY = 0.12;
         lArmZ = 0.14;
         lForeX = -0.44;
       } else {
-        // Support left white glove locked cleanly onto right pistol grip (gap ~8.9cm)
-        lArmX = -1.29 - shotKick3p * 0.65;
-        lArmY = 0.15;
-        lArmZ = -0.72;
-        lForeX = -0.12;
+        lArmX = -1.24 - shotKick3p * 0.6;
+        lArmY = 0.28;
+        lArmZ = -0.42;
+        lForeX = -0.2;
       }
     } else if (chiangSprinting && chiangMoving) {
-      // Close-retention tactical high-ready sprint carry (zero floppy arm swing)
-      tTorsoY = -0.14;
+      // Upright tactical retention sprint carry (gun stays level & straight)
+      tTorsoY = -0.08;
       tHeadX = -0.03;
-      tHeadY = 0.14;
-      rArmX = -0.96 + strideBob * 0.08;
-      rArmY = 0.02;
-      rArmZ = 0.24;
-      rForeX = -0.8 - strideBounce * 0.05;
+      tHeadY = 0.08;
+      rArmX = -0.94 + strideBob * 0.08;
+      rArmY = 0.08;
+      rArmZ = 0.0;
+      rForeX = -0.58 - strideBounce * 0.05;
       if (chiangHoldFlag) {
         lArmX = -0.92 + strideBob * 0.06;
         lArmY = 0.12;
         lArmZ = 0.14;
         lForeX = -0.42;
       } else {
-        lArmX = -1.08 + strideBob * 0.06;
-        lArmY = 0.12;
-        lArmZ = -0.58;
-        lForeX = -0.32;
+        lArmX = -1.06 + strideBob * 0.06;
+        lArmY = 0.22;
+        lArmZ = -0.38;
+        lForeX = -0.3;
       }
     } else {
-      // Compressed tactical ready (muzzle indexed forward & ready to snap on target)
-      tTorsoY = -0.14;
+      // Upright compressed tactical ready (muzzle dead-straight forward)
+      tTorsoY = -0.08;
       tHeadX = 0.03;
-      tHeadY = 0.14;
-      rArmX = -0.88 + breathSway + strideBob * 0.04;
-      rArmY = 0.0;
-      rArmZ = 0.26;
-      rForeX = -0.58;
+      tHeadY = 0.08;
+      rArmX = -0.94 + breathSway + strideBob * 0.04;
+      rArmY = 0.08;
+      rArmZ = 0.0;
+      rForeX = -0.52;
       if (chiangHoldFlag) {
         lArmX = -0.92 + strideBob * 0.05;
         lArmY = 0.12;
         lArmZ = 0.14;
         lForeX = -0.42;
       } else {
-        lArmX = -1.12 + breathSway * 0.75 + strideBob * 0.04;
-        lArmY = 0.12;
-        lArmZ = -0.64;
+        lArmX = -1.1 + breathSway * 0.75 + strideBob * 0.04;
+        lArmY = 0.22;
+        lArmZ = -0.42;
         lForeX = -0.24;
       }
     }
@@ -7975,19 +9017,26 @@ export function buildSentrySystem(
         }
       }
 
-      u.fallT = Math.min(1, u.fallT + dt * 3.6);
-      const ft = u.fallT * u.fallT * (3 - 2 * u.fallT);
-      u.rig.root.position.set(u.curX, u.curY, u.curZ);
-      u.rig.root.rotation.set(
-        u.fallDir * ft * Math.PI * 0.48,
-        u.curYaw + u.fallSpin * ft,
-        u.fallRoll * ft,
-      );
-      u.rig.torso.rotation.x = 0.15 * ft;
-      u.rig.leftArm.rotation.set(-0.25 * ft, 0, -0.58 * ft);
-      u.rig.rightArm.rotation.set(-0.3 * ft, 0, 0.58 * ft);
-      u.rig.leftLeg.rotation.x = 0.16 * ft;
-      u.rig.rightLeg.rotation.x = -0.22 * ft;
+      if (u.ragdoll && u.ragdoll.active) {
+        u.curYaw = stepEnemyRagdoll(
+          u.ragdoll,
+          u.rig,
+          dt,
+          u.curX,
+          u.curY,
+          u.curZ,
+          u.curYaw,
+        );
+      } else {
+        const ft = u.fallT * u.fallT * (3 - 2 * u.fallT);
+        u.fallT = Math.min(1, u.fallT + dt * 3.6);
+        u.rig.root.position.set(u.curX, u.curY, u.curZ);
+        u.rig.root.rotation.set(
+          u.fallDir * ft * Math.PI * 0.48,
+          u.curYaw + u.fallSpin * ft,
+          u.fallRoll * ft,
+        );
+      }
 
       if (u.poolIdx >= 0 && u.corpseTimer > respawnSec - 0.85) {
         bloodPools[u.poolIdx].fading = true;
@@ -8001,6 +9050,9 @@ export function buildSentrySystem(
         u.velY = 0;
         u.velZ = 0;
         u.fallT = 0;
+        u.deathKind = undefined;
+        u.staggerTimer = 0;
+        u.woundStage = 0;
         u.curY = 0.02;
         if (resetPosOnRespawn) {
           u.curX = u.spawnX;
@@ -8010,9 +9062,16 @@ export function buildSentrySystem(
         u.lastShotCycle = -1;
         u.shotDealt = false;
         u.poolIdx = -1;
-        u.rig.root.rotation.set(0, u.curYaw, 0);
-        u.rig.leftArm.rotation.set(0, 0, 0);
-        u.rig.rightArm.rotation.set(0, 0, 0);
+        if (u.ragdoll) {
+          resetEnemyRagdoll(u.ragdoll, u.rig, u.curYaw);
+        } else {
+          u.rig.hips.position.y = 0.84;
+          u.rig.head.rotation.set(0, 0, 0);
+          u.rig.torso.rotation.x = 0;
+          u.rig.root.rotation.set(0, u.curYaw, 0);
+          u.rig.leftArm.rotation.set(0, 0, 0);
+          u.rig.rightArm.rotation.set(0, 0, 0);
+        }
         if (u.rig.root.children[0]) u.rig.root.children[0].visible = true;
       }
     };
@@ -8057,7 +9116,8 @@ export function buildSentrySystem(
     // 0. Always-visible Enemy Camp Guards (Patrol camp in peace, fire back during defense, die for real on shots/mortar)
     for (let g = 0; g < campGuards.length; g++) {
       const cg = campGuards[g];
-      cg.hitFlinch = Math.max(0, cg.hitFlinch - dt * 5.0);
+      cg.staggerTimer = Math.max(0, (cg.staggerTimer ?? 0) - dt);
+      cg.hitFlinch = Math.max(0, cg.hitFlinch - dt * 2.6);
 
       if (cg.state === 'dead') {
         cg.rig.root.visible = true;
@@ -8148,10 +9208,15 @@ export function buildSentrySystem(
       const targZ = cgRegUnit ? cgRegUnit.curZ : 20.0;
       cg.curYaw = lerpAngle(cg.curYaw, Math.atan2(targX - cg.curX, targZ - cg.curZ), exp8dt);
       cg.rig.root.position.set(cg.curX, 0.02, cg.curZ);
-      cg.rig.root.rotation.set(-cg.hitFlinch * 0.16, cg.curYaw, 0);
-      cg.rig.leftLeg.rotation.x = -0.22;
-      cg.rig.rightLeg.rotation.x = 0.24;
-      cg.rig.torso.rotation.x = 0.14;
+      const cgWound = cg.woundStage ?? 0;
+      const cgStagger = (cg.staggerTimer ?? 0) > 0 ? Math.min(1, (cg.staggerTimer ?? 0) / 0.55) : 0;
+      const cgWobble = cgWound > 0 ? Math.sin(elapsedSec * (3.2 + cgWound * 1.4) + cg.phaseOffset) * (0.045 * cgWound) : 0;
+      cg.rig.hips.position.y = 0.84 - cgWound * 0.085 - cgStagger * 0.04;
+      cg.rig.root.rotation.set(-cg.hitFlinch * 0.36 + cgWound * 0.08, cg.curYaw, cgStagger * 0.11 + cgWobble);
+      cg.rig.leftLeg.rotation.x = -0.22 - cgWound * 0.14;
+      cg.rig.rightLeg.rotation.x = 0.24 - cgWound * 0.08;
+      cg.rig.torso.rotation.x = 0.14 + cgWound * 0.15 + cgStagger * 0.16 - cg.hitFlinch * 0.28;
+      cg.rig.head.rotation.x = -cg.hitFlinch * 0.24 + cgWound * 0.1;
       cg.rig.rightArm.rotation.set(-1.24, 0, 0);
       cg.rig.rightForearm.rotation.x = -0.35;
       cg.rig.leftArm.rotation.set(-1.3, 0, 0);
@@ -8242,7 +9307,8 @@ export function buildSentrySystem(
     const njGateLocked = nanjingProgress >= 0.35 && !nanjingFortress.isGateOpen();
     for (let i = 0; i < intruders.length; i++) {
       const intr = intruders[i];
-      intr.hitFlinch = Math.max(0, intr.hitFlinch - dt * 5.0);
+      intr.staggerTimer = Math.max(0, (intr.staggerTimer ?? 0) - dt);
+      intr.hitFlinch = Math.max(0, intr.hitFlinch - dt * 2.6);
       intr.meleeCooldown = Math.max(0, intr.meleeCooldown - dt);
       if (intr.flagMesh && intr.flagCloth) {
         const iSpd = intr.state === 'alive' ? Math.hypot(intr.velX, intr.velZ) : 0;
@@ -8257,24 +9323,29 @@ export function buildSentrySystem(
       }
 
       if (!activeDefense) {
-        if ((intr.isKpa || enemyOrder === 'surge') && !isOnFire) {
+        if ((intr.isKpa || intr.isManchukuo || enemyOrder === 'surge') && !isOnFire) {
           intrPeaceResetDone[i] = 0;
-          // 24 North Korean KPA soldiers stand visibly on the opposite line even at peace!
+          // 24 KPA + 24 Manchukuo soldiers stand visibly on the opposite line even at peace — and stay killable!
           intr.rig.root.visible = true;
           if (intr.muzzleMesh) intr.muzzleMesh.visible = false;
-          intr.state = 'alive';
-          intr.hp = intr.maxHp;
-          const musterX = intr.isKpa
+          if (intr.state === 'dead') {
+            intr.flashlightGroup.visible = false;
+            stepEnemyCorpse(intr, raiderRespawnSec, true);
+            hideEnemyTracer(enemyTracerSlot++);
+            continue;
+          }
+          const isFrontLineRegular = Boolean(intr.isKpa || intr.isManchukuo);
+          const musterX = isFrontLineRegular
             ? intr.spawnX + Math.sin(elapsedSec * 0.55 + intr.phaseOffset) * 0.45
             : -10.2 + (i % 9) * 2.55;
-          const musterZ = intr.isKpa ? intr.spawnZ : 34.4 + Math.floor(i / 9) * 2.1;
+          const musterZ = isFrontLineRegular ? intr.spawnZ : 34.4 + Math.floor(i / 9) * 2.1;
           const mdx = musterX - intr.curX;
           const mdz = musterZ - intr.curZ;
           const mDist = Math.hypot(mdx, mdz);
           const mMoving = intr.wasMoving ? mDist > 0.08 : mDist > 0.2;
           intr.wasMoving = mMoving;
           if (mMoving) {
-            const mStep = Math.min(mDist, (intr.isKpa ? 2.4 : 4.4) * dt);
+            const mStep = Math.min(mDist, (isFrontLineRegular ? 2.4 : 4.4) * dt);
             intr.curX += (mdx / mDist) * mStep;
             intr.curZ += (mdz / mDist) * mStep;
             intr.curYaw = lerpAngle(intr.curYaw, Math.atan2(mdx, mdz), exp8dt);
@@ -8470,7 +9541,8 @@ export function buildSentrySystem(
       intr.wasMoving = intrMoving;
       if (intrMoving) {
         const speedBoost = enemyOrder === 'surge' ? 1.28 : enemyOrder === 'defense' ? 1.25 : 1.12;
-        const moveSpd = (intr.isSmg ? 4.4 : 3.6) * speedBoost;
+        const intrWoundSpd = intr.woundStage === 1 ? 0.68 : intr.woundStage === 2 ? 0.42 : (intr.woundStage ?? 0) >= 3 ? 0.18 : 1.0;
+        const moveSpd = (intr.isSmg ? 4.4 : 3.6) * speedBoost * intrWoundSpd;
         const stepDist = Math.min(dist, moveSpd * dt);
         intr.curX += (dx / Math.max(0.01, dist)) * stepDist;
         intr.curZ += (dz / Math.max(0.01, dist)) * stepDist;
@@ -8563,8 +9635,14 @@ export function buildSentrySystem(
         }
       }
 
+      const intrWound = intr.woundStage ?? 0;
+      const intrStagger = (intr.staggerTimer ?? 0) > 0 ? Math.min(1, (intr.staggerTimer ?? 0) / 0.55) : 0;
+      const intrWobble = intrWound > 0 ? Math.sin(elapsedSec * (3.1 + intrWound * 1.5) + intr.phaseOffset) * (0.055 * intrWound) : 0;
+      intr.rig.hips.position.y = 0.84 - intrWound * 0.085 - intrStagger * 0.04;
       intr.rig.root.position.set(intr.curX, intr.curY, intr.curZ);
-      intr.rig.root.rotation.set(-intr.hitFlinch * 0.18, intr.curYaw, 0);
+      intr.rig.root.rotation.set(-intr.hitFlinch * 0.36 + intrWound * 0.09, intr.curYaw, intrStagger * 0.12 + intrWobble);
+      intr.rig.torso.rotation.x = 0.08 + intrWound * 0.16 + intrStagger * 0.16 - intr.hitFlinch * 0.28;
+      intr.rig.head.rotation.x = -intr.hitFlinch * 0.24 + intrWound * 0.1;
 
       // Rifle Raiders fire precision shots within 18m (28m when defending South Small City); SMG Raiders within 16m (24m in defense)
       const maxFireDist =
@@ -8757,10 +9835,27 @@ export function buildSentrySystem(
       }
     }
 
-    // 1B. Row of 5 IMMORTAL Armored Enemy Machine Gun Bunkers (Continuous Unstoppable Suppression Line)
+    // 1B. Row of 5 Armored Enemy Machine Gun Bunkers (Killable gunners; stop firing when down, respawn after 14s)
     for (let n = 0; n < enemyLmgNests.length; n++) {
       const nest = enemyLmgNests[n];
       const gRig = nest.gunnerRig;
+      const gu = nest.gunnerUnit;
+      gu.staggerTimer = Math.max(0, (gu.staggerTimer ?? 0) - dt);
+      gu.hitFlinch = Math.max(0, gu.hitFlinch - dt * 2.6);
+
+      if (gu.state === 'dead') {
+        gRig.root.visible = true;
+        nest.muzzleMesh.visible = false;
+        nest.lastShot = -1;
+        nest.gun.position.z = 0;
+        stepEnemyCorpse(gu, 14.0, true);
+        for (let t = 0; t < ENEMY_LMG_SLOTS; t++) {
+          nest.slots[t].startTime = -10;
+          nest.slots[t].hitApplied = true;
+          hideEnemyTracer(enemyTracerSlot++);
+        }
+        continue;
+      }
       gRig.root.visible = true;
 
       const enemyLmgHot = activeDefense || armyOrder === 'charge' || enemyArtilleryActive;
@@ -8943,19 +10038,158 @@ export function buildSentrySystem(
         }
       }
 
-      // Crew recoil/loading animation
-      if (gun.recoil > 0.12) {
-        gun.gunner.torso.rotation.x = 0.34;
-        gun.loader.leftArm.rotation.x = -1.55;
-      } else {
-        const lw = Math.sin(elapsedSec * 2.5 + g) * 0.14;
-        gun.gunner.torso.rotation.x = 0.18;
-        gun.gunner.rightArm.rotation.x = -0.95 + lw;
-        gun.loader.torso.rotation.x = 0.16;
-        gun.loader.leftArm.rotation.x = -0.88 - lw;
+      // Sync shootable artillery crewmen in world space (or step ragdoll collapse when killed!)
+      const cosGunY = Math.cos(gun.yaw);
+      const sinGunY = Math.sin(gun.yaw);
+      const syncCrew = (cu: CombatEnemyUnit, localX: number, localZ: number, yawOff: number) => {
+        cu.staggerTimer = Math.max(0, (cu.staggerTimer ?? 0) - dt);
+        cu.hitFlinch = Math.max(0, cu.hitFlinch - dt * 2.6);
+        const wx = gun.x + localX * cosGunY + localZ * sinGunY;
+        const wz = gun.z - localX * sinGunY + localZ * cosGunY;
+        cu.spawnX = wx;
+        cu.spawnZ = wz;
+        if (cu.state === 'dead') {
+          cu.rig.root.visible = true;
+          stepEnemyCorpse(cu, 15.0, true);
+          return false;
+        }
+        cu.rig.root.visible = true;
+        cu.curX = wx;
+        cu.curY = 0.02;
+        cu.curZ = wz;
+        cu.curYaw = gun.yaw + yawOff;
+        cu.rig.root.position.set(wx, 0.02, wz);
+        cu.rig.root.rotation.set(0, cu.curYaw, 0);
+        return true;
+      };
+      const gunnerAlive = syncCrew(gun.gunnerUnit, -0.72, -0.78, 0.28);
+      const loaderAlive = syncCrew(gun.loaderUnit, 0.72, -0.78, -0.32);
+
+      stepSpentArtCasing(gun.spentCasing, dt);
+
+      const crewCount = (gunnerAlive ? 1 : 0) + (loaderAlive ? 1 : 0);
+      if (!gun.loaded && crewCount > 0) {
+        gun.reloadDur = crewCount === 2 ? (enemyOrder === 'surge' ? 2.1 : 2.6) : 4.6;
+        gun.reloadTimer = Math.min(gun.reloadDur, gun.reloadTimer + dt);
+        if (gun.reloadTimer >= gun.reloadDur) {
+          gun.loaded = true;
+          gun.reloadTimer = 0;
+        }
       }
 
-      if (shouldFireEnemyArtillery) {
+      const eReloading = !gun.loaded && crewCount > 0;
+      const eRelP = eReloading ? THREE.MathUtils.clamp(gun.reloadTimer / gun.reloadDur, 0, 1) : 1;
+
+      // Update enemy cannon reload progress bar facing the camera
+      if (eReloading) {
+        gun.reloadBar.root.visible = true;
+        gun.reloadBar.root.position.set(gun.x, 1.92, gun.z);
+        gun.reloadBar.root.rotation.y = cameraYaw;
+        const fillS = Math.max(0.02, eRelP);
+        gun.reloadBar.fill.scale.set(fillS, 1, 1);
+        gun.reloadBar.fill.position.x = -0.43 * (1 - fillS);
+      } else {
+        gun.reloadBar.root.visible = false;
+      }
+
+      // Reset shell props before animating the active loader phase
+      gun.loaderShell.visible = false;
+      gun.gunnerShell.visible = false;
+
+      // Crew 4-phase field artillery reload animation:
+      // 0.00-0.20 open breech/eject -> 0.20-0.48 fetch shell -> 0.48-0.84 ram shell in -> 0.84-1.00 close & ready
+      const applyCrewReloadPose = (
+        rig: CraftsmanRig,
+        shellMesh: THREE.Group,
+        isLoaderSide: boolean,
+        flinch: number,
+        p: number,
+        activeRel: boolean,
+      ) => {
+        if (!activeRel) {
+          const lw = Math.sin(elapsedSec * 2.5 + g) * 0.1;
+          rig.torso.rotation.x = 0.16 - flinch * 0.25;
+          rig.torso.rotation.y = 0;
+          if (isLoaderSide) {
+            rig.leftArm.rotation.set(-0.78 - lw, 0, 0);
+            rig.rightArm.rotation.set(-0.45, 0, 0);
+            rig.leftForearm.rotation.x = -0.25;
+            rig.rightForearm.rotation.x = -0.2;
+          } else {
+            rig.rightArm.rotation.set(-1.05 + lw, 0, 0);
+            rig.leftArm.rotation.set(-0.75, 0, 0);
+            rig.rightForearm.rotation.x = -0.28;
+            rig.leftForearm.rotation.x = -0.2;
+          }
+          return;
+        }
+        const sideSign = isLoaderSide ? 1 : -1;
+        if (p < 0.2) {
+          // Recoil & crack open breech handle
+          const t = p / 0.2;
+          rig.torso.rotation.x = 0.28 + Math.sin(t * Math.PI) * 0.12 - flinch * 0.25;
+          rig.torso.rotation.y = -sideSign * 0.35 * t;
+          rig.leftArm.rotation.set(-1.25, 0, 0);
+          rig.rightArm.rotation.set(-1.35, 0, 0);
+          rig.leftForearm.rotation.x = -0.35;
+          rig.rightForearm.rotation.x = -0.35;
+        } else if (p < 0.48) {
+          // Turn outward toward ammo crate, stoop down, pick up gleaming brass shell
+          const t = (p - 0.2) / 0.28;
+          const bend = Math.sin(t * Math.PI);
+          rig.torso.rotation.x = 0.22 + bend * 0.52 - flinch * 0.25;
+          rig.torso.rotation.y = sideSign * (0.68 * Math.sin(t * Math.PI * 0.85));
+          rig.leftArm.rotation.set(-0.9 - bend * 0.45, 0, 0);
+          rig.rightArm.rotation.set(-0.9 - bend * 0.45, 0, 0);
+          rig.leftForearm.rotation.x = -0.4;
+          rig.rightForearm.rotation.x = -0.4;
+          if (p >= 0.32) {
+            shellMesh.visible = true;
+            shellMesh.position.set(0, 0.22 + (1 - bend) * 0.08, 0.42);
+          }
+        } else if (p < 0.84) {
+          // Pivot inward onto breech, hold brass shell level, ram it home into the chamber!
+          const t = (p - 0.48) / 0.36;
+          const ram = Math.sin(Math.min(1, t * 1.25) * Math.PI);
+          rig.torso.rotation.x = 0.22 + ram * 0.28 - flinch * 0.25;
+          rig.torso.rotation.y = -sideSign * (0.35 + ram * 0.25);
+          rig.leftArm.rotation.set(-1.38 - ram * 0.16, -sideSign * 0.18, 0);
+          rig.rightArm.rotation.set(-1.38 - ram * 0.16, sideSign * 0.18, 0);
+          rig.leftForearm.rotation.x = -0.22 + ram * 0.15;
+          rig.rightForearm.rotation.x = -0.22 + ram * 0.15;
+          if (p < 0.78) {
+            shellMesh.visible = true;
+            shellMesh.position.set(0, 0.3, 0.42 + t * 0.28);
+          }
+        } else {
+          // Step back, latch breech shut & grip firing lanyard ready!
+          const t = (p - 0.84) / 0.16;
+          rig.torso.rotation.x = 0.26 * (1 - t) + 0.16 * t - flinch * 0.25;
+          rig.torso.rotation.y = -sideSign * 0.25 * (1 - t);
+          rig.leftArm.rotation.set(-1.1 * (1 - t) - 0.75 * t, 0, 0);
+          rig.rightArm.rotation.set(-1.2 * (1 - t) - 0.85 * t, 0, 0);
+          rig.leftForearm.rotation.x = -0.25;
+          rig.rightForearm.rotation.x = -0.25;
+        }
+      };
+
+      if (loaderAlive) {
+        applyCrewReloadPose(gun.loader, gun.loaderShell, true, gun.loaderUnit.hitFlinch, eRelP, eReloading);
+        if (gunnerAlive) {
+          // Gunner watches & adjusts elevation wheel during reload, pulls lanyard at end
+          gun.gunner.torso.rotation.x = eReloading && eRelP > 0.84 ? 0.24 : 0.18 - gun.gunnerUnit.hitFlinch * 0.25;
+          gun.gunner.torso.rotation.y = eReloading && eRelP > 0.74 && eRelP < 0.9 ? -0.3 : 0;
+          gun.gunner.rightArm.rotation.x =
+            gun.recoil > 0.12 ? -1.35 : eReloading && eRelP > 0.82 ? -1.15 : -0.95 + Math.sin(elapsedSec * 3.0 + g) * 0.12;
+          gun.gunner.leftArm.rotation.x =
+            eReloading && eRelP > 0.74 && eRelP < 0.9 ? -1.28 : -0.78;
+        }
+      } else if (gunnerAlive) {
+        // Solo surviving gunner performs loading steps alone (slower reload!)
+        applyCrewReloadPose(gun.gunner, gun.gunnerShell, false, gun.gunnerUnit.hitFlinch, eRelP, eReloading);
+      }
+
+      if (shouldFireEnemyArtillery && crewCount > 0) {
         const hasBldgs = buildingStates.length > 0;
         const bTarget = hasBldgs
           ? buildingStates[gun.targetBldgIdx % buildingStates.length].target
@@ -8965,10 +10199,13 @@ export function buildSentrySystem(
         const aimYaw = Math.atan2(aimX - gun.x, aimZ - gun.z);
         gun.yaw = lerpAngle(gun.yaw, aimYaw, 1 - Math.exp(-3.5 * dt));
         gun.root.rotation.y = gun.yaw;
-        gun.elevPivot.rotation.x = -0.44 - gun.recoil * 0.08;
+        // Depress barrel slightly during breech loading (0.18..0.82), re-elevate when locked!
+        const loadingPitch = eReloading && eRelP > 0.16 && eRelP < 0.84 ? -0.14 : -0.44;
+        gun.pitch = THREE.MathUtils.lerp(gun.pitch, loadingPitch, 1 - Math.exp(-6.5 * dt));
+        gun.elevPivot.rotation.x = gun.pitch - gun.recoil * 0.08;
 
-        if (elapsedSec >= gun.nextFireTime) {
-          // Find a free shell slot in this howitzer's 2-round rapid salvo pool
+        if (gun.loaded && elapsedSec >= gun.nextFireTime) {
+          // Find a free shell slot in this howitzer's flight pool
           let freeSlotIdx = -1;
           for (let s = 0; s < gun.shells.length; s++) {
             if (!gun.shells[s].active) {
@@ -9038,20 +10275,20 @@ export function buildSentrySystem(
             sh.mesh.visible = true;
             gun.recoil = 1.0;
             gun.flashAge = 0;
-            // Fire twin quick follow-up shell on slot 0, then reload cycle
-            gun.nextFireTime =
-              freeSlotIdx === 0
-                ? elapsedSec + 0.36
-                : elapsedSec + (enemyOrder === 'surge' ? 2.15 : 2.95) + g * 0.45;
+            gun.loaded = false;
+            gun.reloadTimer = 0;
+            gun.nextFireTime = elapsedSec + 0.25;
+            spawnSpentArtCasing(gun.spentCasing, gun.x, 0.02, gun.z, gun.yaw, gun.salvoCount + g * 7);
             onEnemyCannonFire?.();
           }
         }
       } else {
         gun.yaw = lerpAngle(gun.yaw, Math.PI, 1 - Math.exp(-3 * dt));
         gun.root.rotation.y = gun.yaw;
-        gun.elevPivot.rotation.x = -0.22;
+        gun.pitch = THREE.MathUtils.lerp(gun.pitch, eReloading && eRelP < 0.84 ? -0.14 : -0.22, 1 - Math.exp(-5 * dt));
+        gun.elevPivot.rotation.x = gun.pitch;
         if (gun.nextFireTime < elapsedSec + 0.5) {
-          gun.nextFireTime = elapsedSec + 0.8 + g * 0.9;
+          gun.nextFireTime = elapsedSec + 0.5 + g * 0.45;
         }
       }
 
@@ -9270,17 +10507,114 @@ export function buildSentrySystem(
         }
       }
 
-      if (!gunMoving) {
-        if (gun.recoil > 0.12) {
-          gun.gunner.torso.rotation.x = 0.34;
-          gun.loader.leftArm.rotation.x = -1.55;
-        } else {
-          const lw = Math.sin(elapsedSec * 2.6 + g * 1.3) * 0.14;
-          gun.gunner.torso.rotation.x = 0.18;
-          gun.gunner.rightArm.rotation.x = -0.95 + lw;
-          gun.loader.torso.rotation.x = 0.16;
-          gun.loader.leftArm.rotation.x = -0.88 - lw;
+      stepSpentArtCasing(gun.spentCasing, dt);
+
+      if (triggerFriendlySalvo && !gun.loaded) {
+        gun.queuedFire = true;
+      }
+
+      if (!gunMoving && !gun.loaded) {
+        gun.reloadTimer = Math.min(gun.reloadDur, gun.reloadTimer + dt);
+        if (gun.reloadTimer >= gun.reloadDur) {
+          gun.loaded = true;
+          gun.reloadTimer = 0;
         }
+      }
+
+      const fReloading = !gunMoving && !gun.loaded;
+      const fRelP = fReloading ? THREE.MathUtils.clamp(gun.reloadTimer / gun.reloadDur, 0, 1) : 1;
+
+      if (fReloading) {
+        gun.reloadBar.root.visible = true;
+        gun.reloadBar.root.position.set(gun.x, gun.y + 1.9, gun.z);
+        gun.reloadBar.root.rotation.y = cameraYaw;
+        const fillS = Math.max(0.02, fRelP);
+        gun.reloadBar.fill.scale.set(fillS, 1, 1);
+        gun.reloadBar.fill.position.x = -0.43 * (1 - fillS);
+      } else {
+        gun.reloadBar.root.visible = false;
+      }
+
+      gun.loaderShell.visible = false;
+
+      if (!gunMoving) {
+        if (!fReloading) {
+          // Loaded & ready on firing lanyard
+          const lw = Math.sin(elapsedSec * 2.6 + g * 1.3) * 0.1;
+          gun.gunner.torso.rotation.x = 0.18;
+          gun.gunner.torso.rotation.y = 0;
+          gun.gunner.rightArm.rotation.set(-1.05 + lw, 0, 0);
+          gun.gunner.leftArm.rotation.set(-0.78, 0, 0);
+          gun.loader.torso.rotation.x = 0.16;
+          gun.loader.torso.rotation.y = 0;
+          gun.loader.leftArm.rotation.set(-0.78 - lw, 0, 0);
+          gun.loader.rightArm.rotation.set(-0.45, 0, 0);
+          gun.loader.leftForearm.rotation.x = -0.25;
+          gun.loader.rightForearm.rotation.x = -0.2;
+        } else if (fRelP < 0.2) {
+          // Phase 1: Recoil absorption & crack open breech block to eject spent casing
+          const t = fRelP / 0.2;
+          gun.gunner.torso.rotation.x = 0.34 * (1 - t) + 0.22 * t;
+          gun.gunner.torso.rotation.y = 0;
+          gun.gunner.rightArm.rotation.set(-1.42, 0, 0);
+          gun.gunner.leftArm.rotation.set(-1.1, 0, 0);
+          gun.loader.torso.rotation.x = 0.24 + Math.sin(t * Math.PI) * 0.14;
+          gun.loader.torso.rotation.y = -0.32 * t;
+          gun.loader.leftArm.rotation.set(-1.35, 0, 0);
+          gun.loader.rightArm.rotation.set(-1.25, 0, 0);
+          gun.loader.leftForearm.rotation.x = -0.35;
+          gun.loader.rightForearm.rotation.x = -0.35;
+        } else if (fRelP < 0.48) {
+          // Phase 2: Turn outward toward crate, stoop down & lift fresh gleaming brass shell
+          const t = (fRelP - 0.2) / 0.28;
+          const bend = Math.sin(t * Math.PI);
+          gun.gunner.torso.rotation.x = 0.2;
+          gun.gunner.rightArm.rotation.set(-1.0 + Math.sin(elapsedSec * 4 + g) * 0.1, 0, 0);
+          gun.gunner.leftArm.rotation.set(-0.88, 0, 0);
+          gun.loader.torso.rotation.x = 0.22 + bend * 0.54;
+          gun.loader.torso.rotation.y = 0.72 * Math.sin(t * Math.PI * 0.85);
+          gun.loader.leftArm.rotation.set(-0.9 - bend * 0.45, 0, 0);
+          gun.loader.rightArm.rotation.set(-0.9 - bend * 0.45, 0, 0);
+          gun.loader.leftForearm.rotation.x = -0.4;
+          gun.loader.rightForearm.rotation.x = -0.4;
+          if (fRelP >= 0.32) {
+            gun.loaderShell.visible = true;
+            gun.loaderShell.position.set(0, 0.22 + (1 - bend) * 0.08, 0.42);
+          }
+        } else if (fRelP < 0.84) {
+          // Phase 3: Carry brass shell inward to breech & ram cleanly inside chamber
+          const t = (fRelP - 0.48) / 0.36;
+          const ram = Math.sin(Math.min(1, t * 1.25) * Math.PI);
+          gun.gunner.torso.rotation.x = 0.18;
+          gun.gunner.torso.rotation.y = t > 0.72 ? 0.28 : 0;
+          gun.gunner.leftArm.rotation.set(t > 0.72 ? -1.3 : -0.82, 0, 0);
+          gun.loader.torso.rotation.x = 0.22 + ram * 0.28;
+          gun.loader.torso.rotation.y = -(0.36 + ram * 0.24);
+          gun.loader.leftArm.rotation.set(-1.38 - ram * 0.16, -0.18, 0);
+          gun.loader.rightArm.rotation.set(-1.38 - ram * 0.16, 0.18, 0);
+          gun.loader.leftForearm.rotation.x = -0.22 + ram * 0.15;
+          gun.loader.rightForearm.rotation.x = -0.22 + ram * 0.15;
+          if (fRelP < 0.78) {
+            gun.loaderShell.visible = true;
+            gun.loaderShell.position.set(0, 0.3, 0.42 + t * 0.28);
+          }
+        } else {
+          // Phase 4: Latch breech block shut, step back & standby lanyard
+          const t = (fRelP - 0.84) / 0.16;
+          gun.gunner.torso.rotation.x = 0.24 * (1 - t) + 0.18 * t;
+          gun.gunner.torso.rotation.y = 0.24 * (1 - t);
+          gun.gunner.rightArm.rotation.set(-1.18, 0, 0);
+          gun.gunner.leftArm.rotation.set(-1.2 * (1 - t) - 0.78 * t, 0, 0);
+          gun.loader.torso.rotation.x = 0.26 * (1 - t) + 0.16 * t;
+          gun.loader.torso.rotation.y = -0.25 * (1 - t);
+          gun.loader.leftArm.rotation.set(-1.05 * (1 - t) - 0.78 * t, 0, 0);
+          gun.loader.rightArm.rotation.set(-1.1 * (1 - t) - 0.45 * t, 0, 0);
+          gun.loader.leftForearm.rotation.x = -0.25;
+          gun.loader.rightForearm.rotation.x = -0.2;
+        }
+      } else {
+        gun.loader.torso.rotation.y = 0;
+        gun.gunner.torso.rotation.y = 0;
       }
 
       let aimX = fArtRetX;
@@ -9307,17 +10641,20 @@ export function buildSentrySystem(
         aimZ = friendlyArtControl?.targetZ ?? 40.4;
       }
 
-      const shouldTrack = !gunMoving && (fArtEnabled || triggerFriendlySalvo || fArtShowReticle);
+      const shouldTrack = !gunMoving && (fArtEnabled || triggerFriendlySalvo || gun.queuedFire || fArtShowReticle);
       if (shouldTrack) {
         const aimYaw = Math.atan2(aimX - gun.x, aimZ - gun.z);
         gun.yaw = lerpAngle(gun.yaw, aimYaw, 1 - Math.exp(-5.0 * dt));
         gun.root.rotation.y = gun.yaw;
-        gun.elevPivot.rotation.x = (fArtToNanjing ? -0.44 : -0.34) - gun.recoil * 0.08;
+        const targetPitch = fReloading && fRelP > 0.16 && fRelP < 0.84 ? -0.14 : fArtToNanjing ? -0.44 : -0.34;
+        gun.pitch = THREE.MathUtils.lerp(gun.pitch, targetPitch, 1 - Math.exp(-6.5 * dt));
+        gun.elevPivot.rotation.x = gun.pitch - gun.recoil * 0.08;
 
         const readyToFire =
           !isOnFire &&
           !gun.shell.active &&
-          (triggerFriendlySalvo || (fArtEnabled && elapsedSec >= gun.nextFireTime));
+          gun.loaded &&
+          (triggerFriendlySalvo || gun.queuedFire || (fArtEnabled && elapsedSec >= gun.nextFireTime));
         if (readyToFire) {
           gun.muzzleAnchor.getWorldPosition(gun.shell.startPos);
           gun.shell.endPos.set(
@@ -9336,15 +10673,20 @@ export function buildSentrySystem(
           gun.shell.mesh.visible = true;
           gun.recoil = 1.0;
           gun.flashAge = 0;
-          gun.nextFireTime = elapsedSec + 3.2 + g * 0.55;
+          gun.loaded = false;
+          gun.reloadTimer = 0;
+          gun.queuedFire = false;
+          gun.nextFireTime = elapsedSec + 0.4 + g * 0.35;
+          spawnSpentArtCasing(gun.spentCasing, gun.x, gun.y, gun.z, gun.yaw, elapsedSec * 10 + g * 5);
           onEnemyCannonFire?.();
         }
       } else if (!gunMoving) {
         gun.yaw = lerpAngle(gun.yaw, 0, 1 - Math.exp(-3 * dt));
         gun.root.rotation.y = gun.yaw;
-        gun.elevPivot.rotation.x = -0.18;
+        gun.pitch = THREE.MathUtils.lerp(gun.pitch, fReloading && fRelP < 0.84 ? -0.14 : -0.18, 1 - Math.exp(-5 * dt));
+        gun.elevPivot.rotation.x = gun.pitch;
         if (gun.nextFireTime < elapsedSec + 0.6) {
-          gun.nextFireTime = elapsedSec + 0.9 + g * 0.65;
+          gun.nextFireTime = elapsedSec + 0.5 + g * 0.4;
         }
       }
 
@@ -9361,7 +10703,7 @@ export function buildSentrySystem(
           bSlot.root.position.set(gun.shell.endPos.x, 0.06, gun.shell.endPos.z);
           bSlot.root.visible = true;
 
-          // Lethal 6.0m artillery splash against enemy raiders & camp guards (5 front-row LMGs remain immortal!)
+          // Lethal 6.0m artillery splash against all enemy ground units & crews
           const ART_R = 6.0;
           for (let r = 0; r < intruders.length; r++) {
             const e = intruders[r];
@@ -9383,6 +10725,28 @@ export function buildSentrySystem(
             if (d < ART_R) {
               const pwr = 1 - d / (ART_R + 0.6);
               damageEnemy('guard', cgIdx, Math.round(140 * pwr), bdx || 0.2, bdz || 0.5, pwr);
+            }
+          }
+          for (let l = 0; l < enemyLmgGunners.length; l++) {
+            const e = enemyLmgGunners[l];
+            if (!e.rig.root.visible || e.state !== 'alive') continue;
+            const bdx = e.curX - gun.shell.endPos.x;
+            const bdz = e.curZ - gun.shell.endPos.z;
+            const d = Math.hypot(bdx, bdz);
+            if (d < ART_R) {
+              const pwr = 1 - d / (ART_R + 0.6);
+              damageEnemy('lmg', l, Math.round(140 * pwr), bdx || 0.2, bdz || 0.5, pwr);
+            }
+          }
+          for (let c = 0; c < enemyArtCrew.length; c++) {
+            const e = enemyArtCrew[c];
+            if (!e.rig.root.visible || e.state !== 'alive') continue;
+            const bdx = e.curX - gun.shell.endPos.x;
+            const bdz = e.curZ - gun.shell.endPos.z;
+            const d = Math.hypot(bdx, bdz);
+            if (d < ART_R) {
+              const pwr = 1 - d / (ART_R + 0.6);
+              damageEnemy('artcrew', c, Math.round(140 * pwr), bdx || 0.2, bdz || 0.5, pwr);
             }
           }
           enemyKills += enemyTankCompany.damageTanksInRadius(
@@ -9927,7 +11291,7 @@ export function buildSentrySystem(
           s.shotHitDealt = false;
           s.shotTargetKind = towerTarget.kind;
           s.shotTargetIdx = towerTarget.idx;
-          const tHit = rollFriendlyHit(shotCycle * 7.31 + sIdx * 19.1, towerTarget.dist, 0.78, false);
+          const tHit = rollFriendlyHit(shotCycle * 7.31 + sIdx * 19.1, towerTarget.dist, 0.52, false);
           s.shotWillHit = tHit;
           if (!tHit) {
             const ms = Math.sin(shotCycle * 4.17 + sIdx * 2.9);
@@ -10992,7 +12356,7 @@ export function buildSentrySystem(
             const lmgHit = rollFriendlyHit(
               elapsedSec * 53 + regIdx * 17.3 + s.lmgBurstLeft * 5.9,
               nearestEnemy.dist,
-              0.62,
+              0.36,
               isMoving,
             );
             const scatterMul = lmgHit ? 1.0 : 4.6;
@@ -11103,7 +12467,7 @@ export function buildSentrySystem(
           const rHit = rollFriendlyHit(
             shotCycle * 9.17 + sIdx * 11.3,
             nearestEnemy.dist,
-            armyVolleyTimer > 0 ? 0.62 : 0.7,
+            armyVolleyTimer > 0 ? 0.38 : 0.42,
             isMoving,
           );
           s.shotWillHit = rHit;
@@ -11288,7 +12652,7 @@ export function buildSentrySystem(
         if (dpShotCycle !== dpLastShotCycle) {
           dpLastShotCycle = dpShotCycle;
           dpShotHitDealt = false;
-          dpShotWillHit = rollFriendlyHit(dpShotCycle * 8.13 + 5.7, dpEnemy.dist, 0.68, false);
+          dpShotWillHit = rollFriendlyHit(dpShotCycle * 8.13 + 5.7, dpEnemy.dist, 0.44, false);
           dpTracerStart.set(
             dpCurX + Math.sin(dpCurYaw) * 0.75,
             dpCurY + 1.22,
@@ -11633,7 +12997,7 @@ export function buildSentrySystem(
 
         const slot = lmgTracerSlots[globalShotId % LMG_TRACER_SLOTS];
         lmgMuzzleAnchor.getWorldPosition(slot.startPos);
-        const rLmgHit = rollFriendlyHit(globalShotId * 6.47 + 2.3, lmgTarget.dist, 0.58, false);
+        const rLmgHit = rollFriendlyHit(globalShotId * 6.47 + 2.3, lmgTarget.dist, 0.34, false);
         const rMul = rLmgHit ? 1.0 : 5.8;
         const spreadX = Math.sin(globalShotId * 2.31) * 0.18 * rMul;
         const spreadY = Math.cos(globalShotId * 1.73) * 0.12 * rMul;
@@ -11761,7 +13125,7 @@ export function buildSentrySystem(
         const gLmgHit = rollFriendlyHit(
           gateShotId * 5.93 + nIdx * 17.1,
           nestTarget.dist,
-          nest.isMaxim ? 0.68 : 0.56,
+          nest.isMaxim ? 0.4 : 0.32,
           false,
         );
         const gMul = gLmgHit ? 1.0 : 5.4;
@@ -11986,6 +13350,28 @@ export function buildSentrySystem(
           if (d < BLAST_R) {
             const pwr = 1 - d / (BLAST_R + 0.6);
             damageEnemy('guard', g, Math.round(135 * pwr), bdx || 0.2, bdz || 0.5, pwr);
+          }
+        }
+        for (let l = 0; l < enemyLmgGunners.length; l++) {
+          const e = enemyLmgGunners[l];
+          if (!e.rig.root.visible || e.state !== 'alive') continue;
+          const bdx = e.curX - sh.endPos.x;
+          const bdz = e.curZ - sh.endPos.z;
+          const d = Math.hypot(bdx, bdz);
+          if (d < BLAST_R) {
+            const pwr = 1 - d / (BLAST_R + 0.6);
+            damageEnemy('lmg', l, Math.round(135 * pwr), bdx || 0.2, bdz || 0.5, pwr);
+          }
+        }
+        for (let c = 0; c < enemyArtCrew.length; c++) {
+          const e = enemyArtCrew[c];
+          if (!e.rig.root.visible || e.state !== 'alive') continue;
+          const bdx = e.curX - sh.endPos.x;
+          const bdz = e.curZ - sh.endPos.z;
+          const d = Math.hypot(bdx, bdz);
+          if (d < BLAST_R) {
+            const pwr = 1 - d / (BLAST_R + 0.6);
+            damageEnemy('artcrew', c, Math.round(135 * pwr), bdx || 0.2, bdz || 0.5, pwr);
           }
         }
         enemyKills += enemyTankCompany.damageTanksInRadius(
@@ -12225,8 +13611,21 @@ export function buildSentrySystem(
         if (e.hp < e.maxHp) pushHpBar(e.curX, e.curY, e.curZ, e.hp / e.maxHp, false);
       }
     }
-    // 5 immortal front-row armored LMG gunners + living enemy tanks + living IJA elite detachment
-    enemiesAlive += enemyLmgNests.length + enemyTanksAlive + ijaAlive;
+    for (let l = 0; l < enemyLmgGunners.length; l++) {
+      const e = enemyLmgGunners[l];
+      if (e.rig.root.visible && e.state === 'alive') {
+        enemiesAlive += 1;
+        if (e.hp < e.maxHp) pushHpBar(e.curX, e.curY - 0.14, e.curZ, e.hp / e.maxHp, false);
+      }
+    }
+    for (let c = 0; c < enemyArtCrew.length; c++) {
+      const e = enemyArtCrew[c];
+      if (e.rig.root.visible && e.state === 'alive') {
+        enemiesAlive += 1;
+        if (e.hp < e.maxHp) pushHpBar(e.curX, e.curY, e.curZ, e.hp / e.maxHp, false);
+      }
+    }
+    enemiesAlive += enemyTanksAlive + ijaAlive;
     const tankUnits = enemyTankCompany.getTankUnits();
     for (let tk = 0; tk < tankUnits.length; tk++) {
       const tu = tankUnits[tk];
@@ -12420,6 +13819,7 @@ export function buildSentrySystem(
       out.onEnemy = chiangCrosshairOnEnemy;
       out.hitSeq = chiangHitSeq;
       out.headshot = chiangLastHeadshot;
+      out.friendlyFireSeq = chiangFfSeq;
     },
     getArmySquadPosition: (out: THREE.Vector3) => {
       out.set(squadCtrlX, 0.02, squadCtrlZ);

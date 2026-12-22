@@ -358,17 +358,23 @@ export function optimizeSceneMaterials(
   let convertedCount = 0;
   let deduplicatedCount = 0;
 
+  const quantizeColorHex = (c: THREE.Color): string => {
+    const step = ultraFastLambert ? 10 : 4;
+    const r = Math.min(255, Math.round((c.r * 255) / step) * step);
+    const g = Math.min(255, Math.round((c.g * 255) / step) * step);
+    const b = Math.min(255, Math.round((c.b * 255) / step) * step);
+    return ((r << 16) | (g << 8) | b).toString(16).padStart(6, '0');
+  };
+
   const configureTexAniso = (tex: unknown) => {
     if (!tex || !(tex instanceof THREE.Texture)) return;
     if (!configuredTexIds.has(tex.uuid)) {
       configuredTexIds.add(tex.uuid);
-      if (ultraFastLambert) {
-        tex.anisotropy = 1;
-        if (tex.generateMipmaps) {
-          tex.minFilter = THREE.LinearMipmapNearestFilter;
-        }
-      } else if (tex.anisotropy < maxAnisotropy) {
-        tex.anisotropy = maxAnisotropy;
+      tex.anisotropy = ultraFastLambert ? 1 : Math.min(Math.max(tex.anisotropy || 1, maxAnisotropy), 8);
+      if (tex.generateMipmaps) {
+        tex.minFilter = ultraFastLambert
+          ? THREE.LinearMipmapNearestFilter
+          : THREE.LinearMipmapLinearFilter;
       }
     }
   };
@@ -378,13 +384,14 @@ export function optimizeSceneMaterials(
     configureTexAniso(m.map);
     configureTexAniso(m.emissiveMap);
     configureTexAniso(m.alphaMap);
-    configureTexAniso(m.bumpMap);
-    configureTexAniso(m.normalMap);
-    configureTexAniso(m.roughnessMap);
-    configureTexAniso(m.metalnessMap);
-    configureTexAniso(m.specularMap);
-    configureTexAniso(m.lightMap);
-    configureTexAniso(m.aoMap);
+    if (!ultraFastLambert) {
+      configureTexAniso(m.specularMap);
+      configureTexAniso(m.normalMap);
+      configureTexAniso(m.bumpMap);
+      configureTexAniso(m.roughnessMap);
+      configureTexAniso(m.metalnessMap);
+      configureTexAniso(m.aoMap);
+    }
   };
 
   const isEligibleForDedup = (mat: THREE.Material): boolean => {
@@ -413,21 +420,44 @@ export function optimizeSceneMaterials(
       mat instanceof THREE.MeshStandardMaterial ||
       mat instanceof THREE.MeshPhysicalMaterial
     ) {
-      const isGlossyOrMetal = !ultraFastLambert && (mat.metalness >= 0.88 || mat.roughness <= 0.14);
+      // On capable GPUs, keep genuine PBR materials that carry surface maps, metals, gloss, clearcoat, sheen, or transmission.
+      const hasPbrDetail =
+        !ultraFastLambert &&
+        (Boolean(mat.userData?.keepChrome) ||
+          Boolean(mat.normalMap) ||
+          Boolean(mat.bumpMap) ||
+          Boolean(mat.roughnessMap) ||
+          Boolean(mat.metalnessMap) ||
+          mat.metalness >= 0.35 ||
+          mat.roughness <= 0.48 ||
+          (mat instanceof THREE.MeshPhysicalMaterial &&
+            (mat.clearcoat > 0 || mat.sheen > 0 || mat.transmission > 0)));
+      if (hasPbrDetail) {
+        if (_metalEnvMap && !mat.envMap && mat.metalness >= 0.35) {
+          mat.envMap = _metalEnvMap;
+        }
+        matCache.set(mat, mat);
+        return mat;
+      }
+
+      // On ultra-low GPUs, keep Phong strictly for keepChrome hero weapons; downgrade plain matte Standard mats to Lambert.
+      const isGlossyOrMetal =
+        Boolean(mat.userData?.keepChrome) ||
+        (!ultraFastLambert && mat.metalness >= 0.9 && mat.roughness <= 0.14);
       const specAmt = isGlossyOrMetal
         ? Number(
-            THREE.MathUtils.clamp(0.18 + mat.metalness * 0.48 + (1 - mat.roughness) * 0.24, 0.18, 0.88).toFixed(2),
+            THREE.MathUtils.clamp(0.28 + mat.metalness * 0.45 + (1 - mat.roughness) * 0.2, 0.28, 0.9).toFixed(1),
           )
         : 0;
       const shininess = isGlossyOrMetal
-        ? Math.round(THREE.MathUtils.clamp((1 - mat.roughness) * 90 + 18, 18, 104))
+        ? Math.round(THREE.MathUtils.clamp((1 - mat.roughness) * 84 + 26, 26, 110))
         : 0;
 
       const sig = [
         isGlossyOrMetal ? 'P' : 'L',
-        mat.color.getHexString(),
-        mat.emissive.getHexString(),
-        mat.emissiveIntensity.toFixed(2),
+        isGlossyOrMetal ? mat.color.getHexString() : quantizeColorHex(mat.color),
+        quantizeColorHex(mat.emissive),
+        (Math.round(mat.emissiveIntensity * 10) / 10).toFixed(1),
         isGlossyOrMetal ? new THREE.Color().setScalar(specAmt).getHexString() : '0',
         shininess,
         mat.map?.uuid ?? '-',
@@ -435,9 +465,9 @@ export function optimizeSceneMaterials(
         mat.alphaMap?.uuid ?? '-',
         mat.side,
         mat.transparent ? 1 : 0,
-        mat.opacity.toFixed(2),
+        (Math.round(mat.opacity * 20) / 20).toFixed(2),
         mat.blending,
-        mat.alphaTest.toFixed(2),
+        (Math.round(mat.alphaTest * 20) / 20).toFixed(2),
         mat.depthWrite ? 1 : 0,
         mat.depthTest ? 1 : 0,
         mat.vertexColors ? 1 : 0,
@@ -509,6 +539,10 @@ export function optimizeSceneMaterials(
           polygonOffsetUnits: mat.polygonOffsetUnits,
         });
         lambert.name = mat.name;
+        if (ultraFastLambert) {
+          lambert.dithering = false;
+          lambert.precision = 'mediump';
+        }
         fastMat = lambert;
       }
 
@@ -519,16 +553,18 @@ export function optimizeSceneMaterials(
       return fastMat;
     }
 
-    // Downgrade dull pre-existing static Phong materials (or ALL Phong materials under ultraFastLambert) to Gouraud Lambert
+    // Preserve Phong specular highlights (lacquer, glazed ceramic, wet stone, bronze, steel, gun finishes) on normal GPUs.
     if (
       mat instanceof THREE.MeshPhongMaterial &&
-      (ultraFastLambert || (!mat.specularMap && !mat.transparent && mat.shininess < 70))
+      !mat.userData?.keepChrome &&
+      (ultraFastLambert ||
+        (!mat.specularMap && !mat.bumpMap && !mat.normalMap && !mat.transparent && mat.shininess < 28))
     ) {
       const sig = [
         'L',
-        mat.color.getHexString(),
-        mat.emissive.getHexString(),
-        mat.emissiveIntensity.toFixed(2),
+        quantizeColorHex(mat.color),
+        quantizeColorHex(mat.emissive),
+        (Math.round(mat.emissiveIntensity * 10) / 10).toFixed(1),
         '0',
         0,
         mat.map?.uuid ?? '-',
@@ -536,9 +572,9 @@ export function optimizeSceneMaterials(
         mat.alphaMap?.uuid ?? '-',
         mat.side,
         mat.transparent ? 1 : 0,
-        mat.opacity.toFixed(2),
+        (Math.round(mat.opacity * 20) / 20).toFixed(2),
         mat.blending,
-        mat.alphaTest.toFixed(2),
+        (Math.round(mat.alphaTest * 20) / 20).toFixed(2),
         mat.depthWrite ? 1 : 0,
         mat.depthTest ? 1 : 0,
         mat.vertexColors ? 1 : 0,
@@ -580,6 +616,10 @@ export function optimizeSceneMaterials(
         polygonOffsetUnits: mat.polygonOffsetUnits,
       });
       lambert.name = mat.name;
+      if (ultraFastLambert) {
+        lambert.dithering = false;
+        lambert.precision = 'mediump';
+      }
       convertedCount += 1;
       matCache.set(mat, lambert);
       signatureCache.set(sig, lambert);
@@ -597,25 +637,29 @@ export function optimizeSceneMaterials(
       const emissiveHex = 'emissive' in mat && mat.emissive ? mat.emissive.getHexString() : '000000';
       const emissiveInt = 'emissiveIntensity' in mat ? (mat.emissiveIntensity ?? 1).toFixed(2) : '0.00';
       const emissiveMapId = 'emissiveMap' in mat && mat.emissiveMap ? mat.emissiveMap.uuid : '-';
+      const bumpMapId = mat instanceof THREE.MeshPhongMaterial && mat.bumpMap ? mat.bumpMap.uuid : '-';
+      const normalMapId = mat instanceof THREE.MeshPhongMaterial && mat.normalMap ? mat.normalMap.uuid : '-';
       const specHex = mat instanceof THREE.MeshPhongMaterial ? mat.specular.getHexString() : '0';
       const shininess = mat instanceof THREE.MeshPhongMaterial ? Math.round(mat.shininess) : 0;
       const flatShading = 'flatShading' in mat && mat.flatShading ? 1 : 0;
 
       const sig = [
         kind,
-        mat.color.getHexString(),
-        emissiveHex,
+        kind === 'P' ? mat.color.getHexString() : quantizeColorHex(mat.color),
+        kind === 'P' ? emissiveHex : quantizeColorHex('emissive' in mat && mat.emissive ? mat.emissive : new THREE.Color(0)),
         emissiveInt,
         specHex,
         shininess,
         mat.map?.uuid ?? '-',
         emissiveMapId,
         mat.alphaMap?.uuid ?? '-',
+        bumpMapId,
+        normalMapId,
         mat.side,
         mat.transparent ? 1 : 0,
-        mat.opacity.toFixed(2),
+        (Math.round(mat.opacity * 20) / 20).toFixed(2),
         mat.blending,
-        mat.alphaTest.toFixed(2),
+        (Math.round(mat.alphaTest * 20) / 20).toFixed(2),
         mat.depthWrite ? 1 : 0,
         mat.depthTest ? 1 : 0,
         mat.vertexColors ? 1 : 0,
@@ -635,6 +679,12 @@ export function optimizeSceneMaterials(
         return bySig;
       }
 
+      if (ultraFastLambert) {
+        mat.dithering = false;
+        if (mat instanceof THREE.MeshLambertMaterial || mat instanceof THREE.MeshBasicMaterial) {
+          mat.precision = 'mediump';
+        }
+      }
       signatureCache.set(sig, mat);
       matCache.set(mat, mat);
       return mat;

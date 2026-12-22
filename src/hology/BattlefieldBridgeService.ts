@@ -44,7 +44,7 @@ export interface BattlefieldBridgeCallbacks {
   onChiangShot?: (weapon: ChiangWeaponType) => void;
   onMolotovBurst?: () => void;
   onChiangAimStateChange?: (aiming: boolean) => void;
-  onChiangCrosshairUpdate?: (info: { onEnemy: boolean; hitSeq: number; headshot: boolean }) => void;
+  onChiangCrosshairUpdate?: (info: { onEnemy: boolean; hitSeq: number; headshot: boolean; friendlyFireSeq?: number }) => void;
   onChiangPointerLockChange?: (locked: boolean) => void;
   onNearShoeShop?: (near: boolean) => void;
   onNearWeaponShop?: (near: boolean) => void;
@@ -124,6 +124,7 @@ export class BattlefieldBridgeService {
   chiangHoldFlag = true;
   chiangAiming = false;
   chiangFollowCam = true;
+  chiangInspectActive = false;
   chiangDpad = { fwd: 0, right: 0 };
   chiangFireNonce = 0;
   chiangFireHeld = false;

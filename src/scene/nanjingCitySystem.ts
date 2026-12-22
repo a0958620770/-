@@ -4,6 +4,7 @@ import type { FxLightOut } from './dayNightSystem';
 import { attachPatrolFlashlight } from './flashlightHelper';
 import { SiheyuanMaterials } from './materials';
 import { createHoistedFlagGeometry, type HoistedFlagCloth, updateHoistedFlagWave } from './flagAnimation';
+import { createDestructibleFlag, createFlagScrapSystem, type DestructibleFlagInstance } from './flagDamage';
 import { mergeStaticMeshesByMaterial, optimizeCraftsmanRig } from './meshOptimizer';
 
 export interface NanjingGateLmgNest {
@@ -26,7 +27,7 @@ export interface NanjingGateLmgNest {
     startTime: number;
     hitApplied: boolean;
     willHit?: boolean;
-    targetKind: 'none' | 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship';
+    targetKind: 'none' | 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship';
     targetIdx: number;
   }>;
 }
@@ -894,6 +895,13 @@ export function buildNanjingCityFortress(
   const njFlagMat = trackMat(mats.kmtFlag.clone());
   const njKmtPartyFlagMat = trackMat(mats.kmtPartyFlag.clone());
   const njNraFlagMat = trackMat(mats.nraArmyFlag.clone());
+  const njFlagTargets: Array<{
+    dmg: DestructibleFlagInstance;
+    lx: number;
+    ly: number;
+    lz: number;
+  }> = [];
+  const njFlagScraps = createFlagScrapSystem(trackGeo, trackMat, 56);
 
   for (const dynMat of [
     cityBrickMat,
@@ -1249,6 +1257,7 @@ export function buildNanjingCityFortress(
   const nanjingRoot = new THREE.Group();
   nanjingRoot.position.set(NJ_X, 0.02, NJ_GATE_Z);
   group.add(nanjingRoot);
+  nanjingRoot.add(njFlagScraps.mesh);
 
   const njStage1Walls = new THREE.Group();     // Foundation & Ming Grey-Brick Fortress Walls (0% -> 35%)
   const njStage2Battlements = new THREE.Group(); // Crenellations, Archway, Bastions, Red City Gates (25% -> 62%)
@@ -1486,6 +1495,7 @@ export function buildNanjingCityFortress(
     mesh: THREE.Mesh;
     cloth: HoistedFlagCloth;
     side: number;
+    dmg: DestructibleFlagInstance;
   }> = [];
   const bastionPoleGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.046, 4.1, 8));
   const bastionFinialGeo = trackGeo(new THREE.SphereGeometry(0.095, 8, 6));
@@ -1503,14 +1513,23 @@ export function buildNanjingCityFortress(
     const fin = new THREE.Mesh(bastionFinialGeo, tmRidgeGoldMat);
     fin.position.y = 4.24;
     pivot.add(fin);
+    const flDmg = createDestructibleFlag({
+      width: 256,
+      height: 164,
+      seed: 31.2 + side * 7.5,
+      sourceTexture: mats.nraArmyFlag.map,
+      baseMaterial: njNraFlagMat,
+      scrapColors: [0xb81f24, 0x1e3f8a, 0xf2f0eb, 0x1c1816],
+    });
+    njFlagTargets.push({ dmg: flDmg, lx: side * 14.5, ly: 8.31, lz: 3.65 });
     const flCloth = createHoistedFlagGeometry(1.68, 1.08, 12, 7);
     trackGeo(flCloth.geometry);
-    const flMesh = new THREE.Mesh(flCloth.geometry, njNraFlagMat);
+    const flMesh = new THREE.Mesh(flCloth.geometry, flDmg.material);
     flMesh.position.set(0.03, 3.45, 0);
     flMesh.castShadow = true;
     pivot.add(flMesh);
     njStage2Battlements.add(pivot);
-    njBastionFlagPivots.push({ pivot, mesh: flMesh, cloth: flCloth, side });
+    njBastionFlagPivots.push({ pivot, mesh: flMesh, cloth: flCloth, side, dmg: flDmg });
   }
 
   // Ceremonial Angled Kuomintang Party Flags (城牆斜插青天白日國民黨旗) mounted on bronze wall brackets
@@ -1521,6 +1540,7 @@ export function buildNanjingCityFortress(
     side: number;
     baseY: number;
     baseYaw: number;
+    dmg: DestructibleFlagInstance;
   }> = [];
   const wallBracketPlateGeo = trackGeo(new THREE.BoxGeometry(0.34, 0.42, 0.08));
   const wallBracketCollarGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.078, 0.46, 10));
@@ -1597,9 +1617,23 @@ export function buildNanjingCityFortress(
 
     // Tilt the cloth to align 100% flush with the slanted flagpole + add brass hoist lashing rings
     const poleAttachCenter = WALL_FLAG_ATTACH_DIST - WALL_FLAG_H * 0.5;
+    const flDmg = createDestructibleFlag({
+      width: 256,
+      height: 168,
+      seed: 53.7 + wf * 6.3,
+      sourceTexture: mats.kmtPartyFlag.map,
+      baseMaterial: njKmtPartyFlagMat,
+      scrapColors: [0x1c4598, 0xf2f0eb, 0x1e1a18],
+    });
+    njFlagTargets.push({
+      dmg: flDmg,
+      lx: spec.x,
+      ly: spec.y + Math.cos(WALL_FLAG_TILT) * poleAttachCenter,
+      lz: spec.z,
+    });
     const flCloth = createHoistedFlagGeometry(WALL_FLAG_W, WALL_FLAG_H, 14, 9);
     trackGeo(flCloth.geometry);
-    const flMesh = new THREE.Mesh(flCloth.geometry, njKmtPartyFlagMat);
+    const flMesh = new THREE.Mesh(flCloth.geometry, flDmg.material);
     flMesh.rotation.x = WALL_FLAG_TILT;
     flMesh.position.set(
       0,
@@ -1626,6 +1660,7 @@ export function buildNanjingCityFortress(
       side: spec.side,
       baseY: spec.y,
       baseYaw: spec.baseYaw,
+      dmg: flDmg,
     });
   }
 
@@ -2494,9 +2529,18 @@ export function buildNanjingCityFortress(
   const njFinial = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.12, 8, 6)), tmRidgeGoldMat);
   njFinial.position.set(0, 4.25, 0);
   njFlagpolePivot.add(njFinial);
+  const njFlagDmg = createDestructibleFlag({
+    width: 256,
+    height: 164,
+    seed: 91.4,
+    sourceTexture: mats.kmtFlag.map,
+    baseMaterial: njFlagMat,
+    scrapColors: [0xc8232c, 0x1c4598, 0xf2f0eb, 0x1e1a18],
+  });
+  njFlagTargets.push({ dmg: njFlagDmg, lx: 0, ly: 15.0, lz: 0 });
   const njFlagCloth = createHoistedFlagGeometry(2.2, 1.4, 16, 9);
   trackGeo(njFlagCloth.geometry);
-  const njFlagMesh = new THREE.Mesh(njFlagCloth.geometry, njFlagMat);
+  const njFlagMesh = new THREE.Mesh(njFlagCloth.geometry, njFlagDmg.material);
   njFlagMesh.position.set(0.03, 3.4, 0);
   njFlagMesh.castShadow = true;
   njFlagpolePivot.add(njFlagMesh);
@@ -3629,6 +3673,7 @@ export function buildNanjingCityFortress(
   // Twin Ceremonial Flagpoles flanking the HQ Grand Steps (local X = ±4.7, Z = -8.1)
   const hqFlagMeshes: THREE.Mesh[] = [];
   const hqFlagCloths: HoistedFlagCloth[] = [];
+  const hqFlagDmgs: DestructibleFlagInstance[] = [];
   const hqPoleGeo = trackGeo(new THREE.CylinderGeometry(0.04, 0.052, 5.6, 8));
   const hqPolePlinthGeo = trackGeo(new THREE.BoxGeometry(0.55, 0.42, 0.55));
   const hqFinialGeo = trackGeo(new THREE.SphereGeometry(0.11, 8, 6));
@@ -3645,14 +3690,29 @@ export function buildNanjingCityFortress(
     fin.position.set(side * 4.7, 5.84, -8.1);
     njHqCompound.add(fin);
 
+    const flDmg = createDestructibleFlag({
+      width: 256,
+      height: 164,
+      seed: 121.5 + side * 9.1,
+      sourceTexture: side === 1 ? mats.nraArmyFlag.map : mats.kmtFlag.map,
+      baseMaterial: side === 1 ? njNraFlagMat : njFlagMat,
+      scrapColors: [0xc8232c, 0x1c4598, 0xf2f0eb, 0x1e1a18],
+    });
+    njFlagTargets.push({
+      dmg: flDmg,
+      lx: side * 4.7,
+      ly: 5.2,
+      lz: NANJING_HQ_LOCAL_Z - 8.1,
+    });
     const flCloth = createHoistedFlagGeometry(1.75, 1.12, 12, 7);
     trackGeo(flCloth.geometry);
-    const fl = new THREE.Mesh(flCloth.geometry, side === 1 ? njNraFlagMat : njFlagMat);
+    const fl = new THREE.Mesh(flCloth.geometry, flDmg.material);
     fl.position.set(side * 4.7 + 0.03, 5.18, -8.1);
     fl.castShadow = true;
     njHqCompound.add(fl);
     hqFlagMeshes.push(fl);
     hqFlagCloths.push(flCloth);
+    hqFlagDmgs.push(flDmg);
   }
 
   // Outdoor Tactical War-Map Sandtable (總司令部前庭作戰沙盤指揮台) at local (0, 0.08, -6.7)
@@ -4067,11 +4127,17 @@ export function buildNanjingCityFortress(
   const miniShaftGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.048, 1, 8));
   const miniFootGeo = trackGeo(new THREE.BoxGeometry(0.095, 0.068, 0.165));
   const miniTrimGeo = trackGeo(new THREE.CylinderGeometry(0.064, 0.058, 0.055, 8));
+  const miniBootMatCache = new Map<number, THREE.MeshStandardMaterial>();
+  const miniTrimMatCache = new Map<number, THREE.MeshStandardMaterial>();
   for (let ms = 0; ms < miniBootSpecs.length; ms++) {
     const spec = miniBootSpecs[ms];
-    const bMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.3, metalness: 0.2 }),
-    );
+    let bMat = miniBootMatCache.get(spec.color);
+    if (!bMat) {
+      bMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.3, metalness: 0.2 }),
+      );
+      miniBootMatCache.set(spec.color, bMat);
+    }
     const pairOffset = 0.12;
     for (const side of [-1, 1]) {
       const bx = spec.x + side * pairOffset;
@@ -4083,9 +4149,13 @@ export function buildNanjingCityFortress(
       shaft.position.set(bx, spec.y + spec.h * 0.5, spec.z);
       shoeShopGroup.add(shaft);
       if (spec.trim !== undefined) {
-        const tMat = trackMat(
-          new THREE.MeshStandardMaterial({ color: spec.trim, roughness: 0.45, metalness: 0.35 }),
-        );
+        let tMat = miniTrimMatCache.get(spec.trim);
+        if (!tMat) {
+          tMat = trackMat(
+            new THREE.MeshStandardMaterial({ color: spec.trim, roughness: 0.45, metalness: 0.35 }),
+          );
+          miniTrimMatCache.set(spec.trim, tMat);
+        }
         const trim = new THREE.Mesh(miniTrimGeo, tMat);
         trim.position.set(bx, spec.y + spec.h - 0.02, spec.z);
         shoeShopGroup.add(trim);
@@ -4098,6 +4168,7 @@ export function buildNanjingCityFortress(
     new THREE.MeshStandardMaterial({ color: 0x3b4958, roughness: 0.84, metalness: 0.04 }),
   );
   const shoeShopkeeper = createCraftsman(mats, trackGeo, shopkeeperCoatMat, 'cap', false);
+  optimizeCraftsmanRig(shoeShopkeeper, undefined, trackGeo);
   shoeShopkeeper.root.position.set(0, 0.24, -0.22);
   shoeShopkeeper.root.rotation.y = 0;
   shoeShopGroup.add(shoeShopkeeper.root);
@@ -4270,6 +4341,7 @@ export function buildNanjingCityFortress(
     new THREE.MeshStandardMaterial({ color: 0x4c2b1e, roughness: 0.82, metalness: 0.06 }),
   );
   const weaponShopkeeper = createCraftsman(mats, trackGeo, armorerCoatMat, 'cap', false);
+  optimizeCraftsmanRig(weaponShopkeeper, undefined, trackGeo);
   weaponShopkeeper.root.position.set(0, 0.24, -0.22);
   weaponShopkeeper.root.rotation.y = 0;
   weaponShopGroup.add(weaponShopkeeper.root);
@@ -4281,6 +4353,17 @@ export function buildNanjingCityFortress(
   wpWelcomeMat.rotation.x = -Math.PI / 2;
   wpWelcomeMat.position.set(0, 0.03, 2.6);
   weaponShopGroup.add(wpWelcomeMat);
+
+  mergeStaticMeshesByMaterial(shoeShopGroup, {
+    skip: new Set<THREE.Object3D>([shoeShopkeeper.root, shopWelcomeMat]),
+    freezeMatrices: true,
+    trackGeo,
+  });
+  mergeStaticMeshesByMaterial(weaponShopGroup, {
+    skip: new Set<THREE.Object3D>([weaponShopkeeper.root, wpWelcomeMat]),
+    freezeMatrices: true,
+    trackGeo,
+  });
 
   mergeStaticMeshesByMaterial(hqBuilding, {
     skip: new Set<THREE.Object3D>([
@@ -5482,7 +5565,7 @@ export function buildNanjingCityFortress(
         endPos: new THREE.Vector3(),
         startTime: -10,
         hitApplied: true,
-        targetKind: 'none' as 'none' | 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship',
+        targetKind: 'none' as 'none' | 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship',
         targetIdx: -1,
       };
     });
@@ -6519,6 +6602,26 @@ export function buildNanjingCityFortress(
       slot.intensity = Math.max(slot.intensity, isHeavy ? 1.0 : 0.75);
       slot.sector = hitSector;
     }
+
+    // Gently fray, pepper & weather nearby Nanjing City flags under artillery blast
+    const njFlagEffRange = Math.max(blastRadius + 2.5, 7.6);
+    for (let ft = 0; ft < njFlagTargets.length; ft++) {
+      const target = njFlagTargets[ft];
+      const fDist = Math.hypot(clampedX - target.lx, clampedZ - target.lz);
+      if (fDist <= njFlagEffRange) {
+        const w = Math.max(0.18, 1 - fDist / njFlagEffRange);
+        const added = target.dmg.applyBlastDamage(rawDamage * (isHeavy ? 0.56 : 0.34) * w);
+        if (added > 0.035) {
+          njFlagScraps.spawnBurst(
+            target.lx + 0.65,
+            target.ly,
+            target.lz,
+            target.dmg.scrapColors,
+            isHeavy ? 5 : 3,
+          );
+        }
+      }
+    }
   };
 
   const boostCityRepair = () => {
@@ -7150,47 +7253,61 @@ export function buildNanjingCityFortress(
     }
 
     // Verlet Cloth physics on Nanjing City Gatehouse & Supreme Headquarters KMT Flags (pinned cleanly to flagpoles)
+    const njFlagMendRate = lastBombardAge > 3.0 ? 0.01 : 0.001;
+    for (let ft = 0; ft < njFlagTargets.length; ft++) {
+      njFlagTargets[ft].dmg.heal(njFlagMendRate * dt);
+      njFlagTargets[ft].dmg.stepImpulse(dt);
+    }
+    const njMainDmg = njFlagDmg.getDamage();
+    const njMainImp = njFlagDmg.getRipImpulse();
     updateHoistedFlagWave(njFlagMesh, njFlagCloth, elapsedSec, 0.6, {
       dt,
-      windSpeed: 5.8,
-      amplitude: 0.135,
-      swayAmp: 0.1 + towerDmg * 0.06,
-      droop: towerDmg * 0.3,
+      windSpeed: 5.8 + njMainDmg * 1.1 + njMainImp * 4.2,
+      amplitude: 0.135 + njMainDmg * 0.025 + njMainImp * 0.06,
+      swayAmp: 0.1 + towerDmg * 0.05 + njMainDmg * 0.025 + njMainImp * 0.05,
+      droop: Math.max(towerDmg * 0.24, njMainDmg * 0.16),
     });
     for (let bf = 0; bf < njBastionFlagPivots.length; bf++) {
       const bfp = njBastionFlagPivots[bf];
       const wDmg = bfp.side < 0 ? westWallDmg : eastWallDmg;
+      const bTear = bfp.dmg.getDamage();
+      const bImp = bfp.dmg.getRipImpulse();
       updateHoistedFlagWave(bfp.mesh, bfp.cloth, elapsedSec, 1.3 + bf * 0.9, {
         dt,
-        windSpeed: 5.6,
-        amplitude: 0.13,
-        swayAmp: 0.095,
-        droop: wDmg * 0.25,
+        windSpeed: 5.6 + bTear * 1.1 + bImp * 4.0,
+        amplitude: 0.13 + bTear * 0.025 + bImp * 0.055,
+        swayAmp: 0.095 + bTear * 0.025 + bImp * 0.05,
+        droop: Math.max(wDmg * 0.22, bTear * 0.16),
       });
     }
     for (let wf = 0; wf < njWallAngledFlags.length; wf++) {
       const wfp = njWallAngledFlags[wf];
       const wDmg = wfp.side < 0 ? westWallDmg : eastWallDmg;
+      const wfTear = wfp.dmg.getDamage();
+      const wfImp = wfp.dmg.getRipImpulse();
       updateHoistedFlagWave(wfp.mesh, wfp.cloth, elapsedSec, 2.2 + wf * 0.67, {
         dt,
         baseYaw: wfp.baseYaw,
         poleTilt: WALL_FLAG_TILT,
-        windSpeed: 5.5,
-        amplitude: 0.13,
-        swayAmp: 0.09,
-        droop: wDmg * 0.22,
+        windSpeed: 5.5 + wfTear * 1.1 + wfImp * 4.0,
+        amplitude: 0.13 + wfTear * 0.025 + wfImp * 0.055,
+        swayAmp: 0.09 + wfTear * 0.025 + wfImp * 0.05,
+        droop: Math.max(wDmg * 0.2, wfTear * 0.16),
       });
     }
     for (let f = 0; f < hqFlagMeshes.length; f++) {
+      const hTear = hqFlagDmgs[f].getDamage();
+      const hImp = hqFlagDmgs[f].getRipImpulse();
       updateHoistedFlagWave(hqFlagMeshes[f], hqFlagCloths[f], elapsedSec, f * 1.1, {
         dt,
-        windSpeed: 5.3,
-        amplitude: 0.125,
-        swayAmp: 0.09,
-        droop: hqDmg * 0.28,
+        windSpeed: 5.3 + hTear * 1.0 + hImp * 3.8,
+        amplitude: 0.125 + hTear * 0.025 + hImp * 0.055,
+        swayAmp: 0.09 + hTear * 0.022 + hImp * 0.045,
+        droop: Math.max(hqDmg * 0.22, hTear * 0.16),
       });
-      hqFlagMeshes[f].rotation.z = -hqDmg * 0.22;
+      hqFlagMeshes[f].rotation.z = -hqDmg * 0.18 - hTear * 0.06;
     }
+    njFlagScraps.update(dt, elapsedSec);
 
     // Pulse Supreme HQ Military Radio Tower Beacon (sputtering when HQ is heavily damaged)
     const beaconAlive = hqDmg < 0.78 || Math.sin(elapsedSec * 23) > 0.55;
@@ -7587,6 +7704,7 @@ export function buildNanjingCityFortress(
       let prevNjProg = Number.NaN;
       let prevGateOpen = Number.NaN;
       let prevVisMask = -1;
+      let shopSyncParity = 0;
       return () => {
         const curVisMask =
           (fTier1.visible ? 1 : 0) |
@@ -7628,9 +7746,13 @@ export function buildNanjingCityFortress(
           }
         }
         njFlagMesh.updateMatrixWorld(false);
-        shoeShopkeeper.root.updateMatrixWorld(true);
+        shopSyncParity = (shopSyncParity + 1) & 1;
+        if (shopSyncParity === 0) {
+          shoeShopkeeper.root.updateMatrixWorld(true);
+        } else {
+          weaponShopkeeper.root.updateMatrixWorld(true);
+        }
         shopWelcomeMat.updateMatrixWorld(false);
-        weaponShopkeeper.root.updateMatrixWorld(true);
         wpWelcomeMat.updateMatrixWorld(false);
         for (let bf = 0; bf < njBastionFlagPivots.length; bf++) {
           njBastionFlagPivots[bf].mesh.updateMatrixWorld(false);
@@ -7660,6 +7782,9 @@ export function buildNanjingCityFortress(
     update,
     dispose: () => {
       customTextures.forEach((t) => t.dispose());
+      for (let ft = 0; ft < njFlagTargets.length; ft++) {
+        njFlagTargets[ft].dmg.dispose();
+      }
     },
   };
 }

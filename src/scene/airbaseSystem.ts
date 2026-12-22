@@ -1436,7 +1436,7 @@ export function buildNanjingAirbaseSystem(
       const isAirborneNow = b.phase === 'climb' || b.phase === 'orbit' || b.phase === 'approach';
       if (isAirborneNow && !isOnFire && findEnemyAirTarget) {
         const eAir = findEnemyAirTarget(b.x, b.y, b.z);
-        if (eAir && eAir.dist <= 84.0) {
+        if (eAir && eAir.dist <= 52.0) {
           // Gentle combat weave toward enemy aircraft when cruising in orbit
           if (b.phase === 'orbit') {
             const interceptYaw = Math.atan2(eAir.x - b.x, eAir.z - b.z);
@@ -1453,24 +1453,29 @@ export function buildNanjingAirbaseSystem(
               b.y + 1.55,
               b.z + Math.cos(b.yaw) * 1.4,
             );
+            const spread = 0.75 + eAir.dist * 0.03;
             tr.endPos.set(
-              eAir.x + Math.sin(elapsedSec * 23 + bIdx) * 0.75,
-              eAir.y + Math.cos(elapsedSec * 19 + bIdx) * 0.55,
-              eAir.z + Math.cos(elapsedSec * 21 + bIdx) * 0.75,
+              eAir.x + Math.sin(elapsedSec * 23 + bIdx) * spread,
+              eAir.y + Math.cos(elapsedSec * 19 + bIdx) * (spread * 0.7),
+              eAir.z + Math.cos(elapsedSec * 21 + bIdx) * spread,
             );
             tr.mesh.position.copy(tr.startPos);
             tr.mesh.lookAt(tr.endPos);
             tr.mesh.visible = true;
             b.muzzleFlashTimer = 0.065;
             b.muzzleFlash.visible = true;
-            onHitEnemyPlane?.(eAir.idx, 24);
+            const rangeFactor = THREE.MathUtils.clamp(1.0 - (eAir.dist - 12) / 56, 0.28, 1.0);
+            const hitRoll = Math.abs(Math.sin(elapsedSec * 37.3 + bIdx * 11.7 + nextAirTracerIdx * 3.1));
+            if (hitRoll < 0.42 * rangeFactor) {
+              onHitEnemyPlane?.(eAir.idx, 13);
+            }
             if (b.burstLeft % 2 === 0) onAirGunFire?.();
             if (b.burstLeft > 0) {
               b.burstLeft -= 1;
-              b.gunCooldown = 0.11;
+              b.gunCooldown = 0.16;
             } else {
-              b.burstLeft = 3;
-              b.gunCooldown = 0.85 + bIdx * 0.16;
+              b.burstLeft = 2;
+              b.gunCooldown = 1.35 + bIdx * 0.25;
             }
           }
         }

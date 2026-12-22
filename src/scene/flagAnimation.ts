@@ -527,8 +527,10 @@ function stepClothXPBD(
     pos[i3 + 2] = z + nvz * subDt;
   }
 
-  // 2. Reset Lagrange multipliers at the start of each substep (XPBD spec)
-  cLambda.fill(0);
+  // 2. Reset Lagrange multipliers only when multi-iteration XPBD accumulates them
+  if (solverIters > 1) {
+    cLambda.fill(0);
+  }
 
   const poleClearSq = poleClearR * poleClearR;
   const maxSpan = width * 1.015;
@@ -537,6 +539,7 @@ function stepClothXPBD(
 
   // 3. True XPBD Gauss-Seidel relaxation with compliance alphaTilde = alpha / subDt^2
   for (let iter = 0; iter < solverIters; iter++) {
+    const firstPass = iter === 0;
     for (let k = 0; k < cCount; k++) {
       const a = cA[k];
       const b = cB[k];
@@ -559,8 +562,12 @@ function stepClothXPBD(
       const denom = wSum + alphaTilde;
       if (denom < 1e-12) continue;
 
-      const dLambda = (-C - alphaTilde * cLambda[k]) / denom;
-      cLambda[k] += dLambda;
+      const dLambda = firstPass
+        ? -C / denom
+        : (-C - alphaTilde * cLambda[k]) / denom;
+      if (solverIters > 1) {
+        cLambda[k] = firstPass ? dLambda : cLambda[k] + dLambda;
+      }
 
       const invDist = 1 / dist;
       const scale = dLambda * invDist;
@@ -769,7 +776,7 @@ export function createHoistedFlagGeometry(
 
   geometry.setAttribute('aFoldAO', new THREE.BufferAttribute(foldAO, 1));
 
-  const stepInterval = isHero ? 1 / 36 : 1 / 24;
+  const stepInterval = 1 / 100;
   const cCount = tmpA.length;
   const cloth: HoistedFlagCloth = {
     geometry,
@@ -800,7 +807,7 @@ export function createHoistedFlagGeometry(
     lastElapsed: -1,
     accumDt: ((width * 37.13) % 1) * stepInterval,
     stepInterval,
-    subSteps: isHero ? 2 : 1,
+    subSteps: 1,
     solverIters: isHero ? 2 : 1,
     isHero,
     stepCount: 0,
@@ -831,24 +838,23 @@ export function updateHoistedFlagWave(
 
   const baseYaw = options?.baseYaw ?? 0;
   const poleTilt = options?.poleTilt ?? 0;
-  if (poleTilt !== 0) {
+  if (poleTilt !== 0 && mesh.rotation.x !== poleTilt) {
     mesh.rotation.x = poleTilt;
   }
-  mesh.rotation.y = baseYaw;
+  if (mesh.rotation.y !== baseYaw) {
+    mesh.rotation.y = baseYaw;
+  }
 
   let dt = options?.dt ?? (cloth.lastElapsed >= 0 ? elapsedSec - cloth.lastElapsed : 1 / 60);
   if (dt < 0 || dt > 0.06) dt = 1 / 60;
   cloth.lastElapsed = elapsedSec;
   cloth.accumDt += dt;
 
-  const effInterval = _flagLowEndProfile
-    ? cloth.isHero
-      ? 1 / 18
-      : 1 / 10
-    : cloth.stepInterval;
+  // 100 FPS flag physics cadence across all flags (single fast substep keeps CPU minimal)
+  const effInterval = 1 / 100;
   if (cloth.accumDt < effInterval) return;
 
-  const simDt = cloth.accumDt > 0.05 ? 0.05 : cloth.accumDt;
+  const simDt = cloth.accumDt > 0.025 ? 0.025 : cloth.accumDt;
   cloth.accumDt = 0;
 
   const windSpeed = options?.windSpeed ?? 5.4;
@@ -871,34 +877,30 @@ export function updateHoistedFlagWave(
   const windSpeedMul = Math.max(0.25, Math.min(2.4, windSpeed / 5.4));
 
   const savedIters = cloth.solverIters;
-  const effSubSteps = _flagLowEndProfile ? 1 : cloth.subSteps;
   if (_flagLowEndProfile) {
     cloth.solverIters = 1;
   }
-  const subDt = simDt / effSubSteps;
-  for (let s = 0; s < effSubSteps; s++) {
-    stepClothXPBD(
-      cloth,
-      subDt,
-      elapsedSec + s * subDt,
-      phase,
-      windSpeedMul,
-      droop,
-      swayAmp,
-      poleTilt,
-      baseYaw,
-      carrySpeed,
-      carryLocalVx,
-      carryLocalVy,
-      carryLocalVz,
-    );
-  }
+  stepClothXPBD(
+    cloth,
+    simDt,
+    elapsedSec,
+    phase,
+    windSpeedMul,
+    droop,
+    swayAmp,
+    poleTilt,
+    baseYaw,
+    carrySpeed,
+    carryLocalVx,
+    carryLocalVy,
+    carryLocalVz,
+  );
   cloth.solverIters = savedIters;
 
   (cloth.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
   const stepNum = (cloth.stepCount = (cloth.stepCount ?? 0) + 1);
-  if (!_flagLowEndProfile) {
-    syncClothNormalsAndAO(cloth, true, cloth.isHero);
+  if (!_flagLowEndProfile && cloth.isHero) {
+    syncClothNormalsAndAO(cloth, true, (stepNum & 1) === 0);
   } else if (cloth.isHero || (stepNum & 1) === 0) {
     syncClothNormalsAndAO(cloth, true, false);
   }

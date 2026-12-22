@@ -7,6 +7,8 @@ import { ChiangShoeId, SHOE_BY_ID } from './shoeShopCatalog';
 
 export type ChiangWeaponType =
   | 'c96'
+  | 'deagle'
+  | 'benelli_m4'
   | 'ak47'
   | 'soviet_ak47'
   | 'sten'
@@ -66,8 +68,8 @@ function createRealGlockFrameGeo(
   const s = scale;
   // 2D side profile in (z2d, y2d) where +z2d points toward muzzle!
   const shape = new THREE.Shape();
-  // Start at top-rear beavertail tang
-  shape.moveTo(-0.044 * s, 0.025 * s);
+  // Start at top-rear flush with slide backplate
+  shape.moveTo(-0.043 * s, 0.025 * s);
   // Top rail line running forward to muzzle dust cover tip
   shape.lineTo(0.168 * s, 0.025 * s);
   // Slight authentic Glock front dust-cover chamfer
@@ -87,9 +89,9 @@ function createRealGlockFrameGeo(
   shape.quadraticCurveTo(0.001 * s, -0.098 * s, -0.012 * s, -0.109 * s);
   // Bottom magwell lip (22° angle matching flush magazine floorplate)
   shape.lineTo(-0.062 * s, -0.123 * s);
-  // Smooth ergonomic curved Glock backstrap rising up to beavertail tang
+  // Smooth ergonomic curved Glock backstrap rising flush to the slide rear
   shape.quadraticCurveTo(-0.045 * s, -0.072 * s, -0.036 * s, -0.014 * s);
-  shape.quadraticCurveTo(-0.036 * s, 0.006 * s, -0.048 * s, 0.018 * s);
+  shape.quadraticCurveTo(-0.036 * s, 0.008 * s, -0.044 * s, 0.019 * s);
   shape.closePath();
 
   // Authentic hollow trigger guard cutout hole inside the continuous molded polymer frame!
@@ -460,7 +462,7 @@ function populateDaewooK2Assembly(
   const upperSpineGeo = trackGeo(
     new THREE.CylinderGeometry(0.0168, 0.0168, 0.136, 14, 1, false, -Math.PI * 0.5, Math.PI),
   );
-  upperSpineGeo.rotateX(Math.PI / 2);
+  upperSpineGeo.rotateX(-Math.PI / 2);
   const upperSpine = new THREE.Mesh(upperSpineGeo, receiverMat);
   upperSpine.position.set(0, 0.045, zS(0.09));
   root.add(upperSpine);
@@ -1574,30 +1576,119 @@ function populateSovietAk47Assembly(
   gripShape.closePath();
   root.add(new THREE.Mesh(makeProfileGeo(gripShape, 0.026, 0.0024, 0.002, 2, 10), gripBakeliteMat));
 
-  // 3. Stamped Domed Steel Dust Cover + Rear Recoil-Spring Latch + Open Right Ejection Port
-  const dustGeo = trackGeo(
-    new THREE.CylinderGeometry(0.0185, 0.0185, 0.194, 14, 1, false, -Math.PI * 0.5, Math.PI),
-  );
-  dustGeo.rotateX(Math.PI / 2);
-  const dustCover = new THREE.Mesh(dustGeo, milledRecMat);
-  dustCover.scale.set(0.96, 1.08, 1);
-  dustCover.position.set(0, 0.036, zS(0.05));
-  root.add(dustCover);
+  // 3. Stamped Thick Domed Steel Dust Cover (solid rear arch + asymmetric front arch leaving right ejection port authentically open!)
+  const makeArchCrossGeo = (
+    openRight: boolean,
+    length: number,
+    zStart: number,
+  ): THREE.BufferGeometry => {
+    const outerR = 0.0186;
+    const innerR = 0.0154;
+    const baseY = 0.036;
+    const crownY = 0.056;
+    const shape = new THREE.Shape();
+    const steps = 10;
+    if (!openRight) {
+      // Closed full U-arch cross section
+      shape.moveTo(-outerR, baseY);
+      for (let i = 0; i <= steps; i++) {
+        const a = Math.PI - (i / steps) * Math.PI;
+        shape.lineTo(Math.cos(a) * outerR, baseY + Math.sin(a) * (crownY - baseY));
+      }
+      shape.lineTo(outerR, baseY);
+      shape.lineTo(innerR, baseY);
+      for (let i = steps; i >= 0; i--) {
+        const a = Math.PI - (i / steps) * Math.PI;
+        shape.lineTo(Math.cos(a) * innerR, baseY + Math.sin(a) * (crownY - baseY - 0.003));
+      }
+      shape.closePath();
+    } else {
+      // Open-right-side arch: full left flank curving over top crown, stopping above the right-side chrome bolt carrier!
+      // 3P (+Z forward): left flank = +X (a=0), right ejection port = -X (a=PI -> open 0.68PI..PI)
+      // 1P (-Z forward): left flank = -X (a=PI), right ejection port = +X (a=0 -> open 0..0.32PI)
+      const a0 = facingSign > 0 ? Math.PI * 0.68 : Math.PI;
+      const a1 = facingSign > 0 ? 0.0 : Math.PI * 0.32;
+      shape.moveTo(Math.cos(a0) * outerR, baseY + Math.sin(a0) * (crownY - baseY));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const a = a0 + (a1 - a0) * t;
+        shape.lineTo(Math.cos(a) * outerR, baseY + Math.sin(a) * (crownY - baseY));
+      }
+      for (let i = steps; i >= 0; i--) {
+        const t = i / steps;
+        const a = a0 + (a1 - a0) * t;
+        shape.lineTo(Math.cos(a) * innerR, baseY + Math.sin(a) * (crownY - baseY - 0.003));
+      }
+      shape.closePath();
+    }
+    const geo = trackGeo(
+      new THREE.ExtrudeGeometry(shape, {
+        depth: length,
+        bevelEnabled: true,
+        bevelThickness: 0.0008,
+        bevelSize: 0.0006,
+        bevelSegments: 1,
+        curveSegments: 8,
+      }),
+    );
+    if (facingSign > 0) {
+      geo.translate(0, 0, zStart);
+    } else {
+      geo.translate(0, 0, -zStart - length);
+    }
+    return geo;
+  };
 
-  // Rear dust-cover takedown latch button
-  const takedownBtn = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.012, 0.012, 0.016)),
+  // Solid rear dust-cover shell (z = -0.048 to +0.056)
+  const dustRear = new THREE.Mesh(makeArchCrossGeo(false, 0.104, -0.048), milledRecMat);
+  root.add(dustRear);
+
+  // Front arch over breech & bolt carrier (z = +0.056 to +0.148) with authentic open right ejection port
+  const dustFront = new THREE.Mesh(makeArchCrossGeo(true, 0.092, 0.056), milledRecMat);
+  root.add(dustFront);
+
+  // Solid domed rear cap closing the back face of the dust cover (visible cleanly in 1P ADS!)
+  const capShape = new THREE.Shape();
+  capShape.moveTo(-0.0184, 0.036);
+  for (let i = 0; i <= 10; i++) {
+    const a = Math.PI - (i / 10) * Math.PI;
+    capShape.lineTo(Math.cos(a) * 0.0184, 0.036 + Math.sin(a) * 0.02);
+  }
+  capShape.closePath();
+  const capGeo = trackGeo(
+    new THREE.ExtrudeGeometry(capShape, {
+      depth: 0.006,
+      bevelEnabled: true,
+      bevelThickness: 0.0008,
+      bevelSize: 0.0006,
+      bevelSegments: 1,
+    }),
+  );
+  capGeo.translate(0, 0, facingSign > 0 ? -0.051 : 0.045);
+  root.add(new THREE.Mesh(capGeo, milledRecMat));
+
+  // Subtle stamped AK dust-cover center ridge & twin rear reinforcement ribs
+  const topRidge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0085, 0.0032, 0.188)),
     bluedSteelMat,
   );
-  takedownBtn.position.set(0, 0.043, zS(-0.052));
+  topRidge.position.set(0, 0.0565, zS(0.05));
+  root.add(topRidge);
+
+  // Rear dust-cover takedown latch button protruding cleanly through rear cap slot
+  const takedownBtn = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.011, 0.011, 0.016)),
+    bluedSteelMat,
+  );
+  takedownBtn.position.set(0, 0.044, zS(-0.054));
   root.add(takedownBtn);
 
-  // Dark recessed right ejection port
+  // Dark recessed interior cavity behind the gleaming chrome bolt carrier inside the ejection port
   const ejectionPort = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.007, 0.019, 0.088)),
+    trackGeo(new THREE.BoxGeometry(0.014, 0.017, 0.092)),
     darkSlotMat,
   );
-  ejectionPort.position.set(xR(0.0165), 0.042, zS(0.082));
+  ejectionPort.position.set(xR(0.007), 0.042, zS(0.098));
   root.add(ejectionPort);
 
   // Gleaming Bare-Chrome Steel Reciprocating Bolt Carrier + Hooked Upward-Curved AK Charging Handle
@@ -1659,6 +1750,8 @@ function populateSovietAk47Assembly(
   floorPlate.position.set(0, -0.184, zS(0.058));
   floorPlate.rotation.x = facingSign * -0.44;
   magGroup.add(floorPlate);
+  mergeStaticMeshesByMaterial(boltGroup, { trackGeo });
+  mergeStaticMeshesByMaterial(magGroup, { trackGeo });
   root.add(magGroup);
 
   // 5. Elevated Sloped Rear Tangent Sight Block + Notched Open Iron Sight Leaf (crisp ADS!)
@@ -1976,6 +2069,1095 @@ function populateHuochongAssembly(
   return { muzzleAnchor, ejectAnchor, muzzleFlash };
 }
 
+let _cachedDeagleSteelTex: THREE.CanvasTexture | null = null;
+function getDesertEagleSteelTex(): THREE.CanvasTexture {
+  if (_cachedDeagleSteelTex) return _cachedDeagleSteelTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Hard-chrome satin stainless reflection gradient matching bright studio photo finish
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0.0, '#eef3f8');
+    grad.addColorStop(0.16, '#cfd7e2');
+    grad.addColorStop(0.32, '#f4f7fb');
+    grad.addColorStop(0.54, '#bac4d2');
+    grad.addColorStop(0.78, '#d9e1ea');
+    grad.addColorStop(1.0, '#828e9f');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 128);
+    // Ultra-fine brushed stainless micro grain
+    for (let y = 0; y < 128; y++) {
+      const seed = Math.sin(y * 12.9898) * 43758.5453;
+      const frac = seed - Math.floor(seed);
+      ctx.fillStyle =
+        frac > 0.5
+          ? `rgba(255, 255, 255, ${(0.03 + frac * 0.06).toFixed(3)})`
+          : `rgba(42, 50, 62, ${(0.02 + (1 - frac) * 0.05).toFixed(3)})`;
+      ctx.fillRect(0, y, 512, 1);
+    }
+    // Crisp horizontal sheen variation across the flat milled flank
+    const sheen = ctx.createLinearGradient(0, 0, 512, 0);
+    sheen.addColorStop(0.0, 'rgba(38,46,58,0.12)');
+    sheen.addColorStop(0.24, 'rgba(255,255,255,0.18)');
+    sheen.addColorStop(0.52, 'rgba(42,48,58,0.06)');
+    sheen.addColorStop(0.78, 'rgba(255,255,255,0.20)');
+    sheen.addColorStop(1.0, 'rgba(32,38,48,0.14)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, 512, 128);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  _cachedDeagleSteelTex = tex;
+  return tex;
+}
+
+let _cachedDeagleGripTex: THREE.CanvasTexture | null = null;
+function getDesertEagleGripTex(): THREE.CanvasTexture {
+  if (_cachedDeagleGripTex) return _cachedDeagleGripTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#181a1e';
+    ctx.fillRect(0, 0, 128, 128);
+    // Dense pebbled/stippled black rubber texture matching IMI Desert Eagle wrap-around grip
+    for (let i = 0; i < 1900; i++) {
+      const s1 = Math.sin(i * 12.9898 + 1.23) * 43758.5453;
+      const s2 = Math.sin(i * 78.233 + 4.56) * 24634.6345;
+      const f1 = s1 - Math.floor(s1);
+      const f2 = s2 - Math.floor(s2);
+      const x = f1 * 128;
+      const y = f2 * 128;
+      const r = 0.8 + f1 * 1.1;
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(66, 70, 76, 0.52)' : 'rgba(6, 7, 9, 0.82)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  _cachedDeagleGripTex = tex;
+  return tex;
+}
+
+let _cachedDeagleEmblemTex: THREE.CanvasTexture | null = null;
+function getDesertEagleEmblemTex(): THREE.CanvasTexture {
+  if (_cachedDeagleEmblemTex) return _cachedDeagleEmblemTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.fillStyle = '#15171b';
+    ctx.beginPath();
+    ctx.arc(64, 64, 58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#3b4048';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(64, 64, 52, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#2c3037';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(64, 64, 41, 0, Math.PI * 2);
+    ctx.stroke();
+    // Stylized embossed black olive-branch/eagle crest inside circular medallion
+    ctx.strokeStyle = '#474d57';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(46, 86);
+    ctx.quadraticCurveTo(64, 52, 82, 38);
+    ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      const ly = 78 - i * 10;
+      const lx = 51 + i * 7;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx - 11, ly - 9);
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx + 11, ly - 6);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _cachedDeagleEmblemTex = tex;
+  return tex;
+}
+
+let _cachedDeagleMarkTex: THREE.CanvasTexture | null = null;
+function getDesertEagleMarkTex(): THREE.CanvasTexture {
+  if (_cachedDeagleMarkTex) return _cachedDeagleMarkTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 80;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 512, 80);
+    // Subtle embossed highlight behind dark stamped IMI rollmark letters
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 21px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.fillText('DESERT EAGLE .50AE PISTOL', 256, 27);
+    ctx.fillText('ISRAEL MILITARY INDUSTRIES LTD.(I.M.I)', 256, 54);
+    ctx.fillStyle = 'rgba(34, 40, 50, 0.80)';
+    ctx.fillText('DESERT EAGLE .50AE PISTOL', 255, 26);
+    ctx.fillText('ISRAEL MILITARY INDUSTRIES LTD.(I.M.I)', 255, 53);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _cachedDeagleMarkTex = tex;
+  return tex;
+}
+
+/**
+ * Hard-Chrome IMI Desert Eagle .50 AE (matched closely to the classic IMI reference profile):
+ * - Mirror-satin hard-chrome stainless steel frame, stepped lower flank rail & rear slide
+ * - Backward-slanted front muzzle prow meeting flat dust cover & deep concave curve into
+ *   a squared-off vertical-front combat trigger guard
+ * - Long swept upturned chrome beavertail + exposed curved solid chrome hammer spur
+ * - Matte-black pebbled wrap-around rubber grip showing exposed chrome frontstrap & heel rim,
+ *   plus matte-black circular embossed IMI crest medallions (both flanks)
+ * - Fixed triangular upper barrel shroud with elongated semicircular-ended concave upper flute,
+ *   integral top rail cross-slots, matte-black triangular front sight & recessed .50 AE bore
+ * - Exact 2-line stamped rollmark: DESERT EAGLE .50AE PISTOL / ISRAEL MILITARY INDUSTRIES LTD.(I.M.I)
+ * - Exposed polished round barrel chamber hood between fixed barrel and reciprocating rear slide
+ * - 8 slanted top-forward cocking serrations, large round chrome ambidextrous safety drum with
+ *   slotted pivot screw, serrated paddle lever & crimson red dot, and matte-black dovetail rear sight
+ */
+function populateDesertEagleAssembly(
+  root: THREE.Group,
+  facingSign: 1 | -1,
+  firstPerson: boolean,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackMat: <T extends THREE.Material>(m: T) => T,
+  muzzleMat: THREE.Material,
+): {
+  slideGroup: THREE.Group;
+  magGroup: THREE.Group;
+  muzzleAnchor: THREE.Object3D;
+  ejectAnchor: THREE.Object3D;
+  muzzleFlash: THREE.Mesh;
+} {
+  const zS = (z: number) => z * facingSign;
+  const xR = (x: number) => -facingSign * x; // true right side of weapon in BOTH 1P & 3P
+
+  const makeSideGeo = (
+    shape: THREE.Shape,
+    depth: number,
+    bevelThickness = 0.0014,
+    bevelSize = 0.0011,
+    bevelSegments = 2,
+    curveSegments = 12,
+  ): THREE.BufferGeometry => {
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: true,
+      bevelThickness,
+      bevelSize,
+      bevelSegments,
+      curveSegments,
+    });
+    geo.translate(0, 0, -depth * 0.5);
+    geo.rotateY(facingSign > 0 ? -Math.PI / 2 : Math.PI / 2);
+    return trackGeo(geo);
+  };
+
+  const makeCrossGeo = (
+    shape: THREE.Shape,
+    length: number,
+    zStart: number,
+    bevelThickness = 0.0015,
+    bevelSize = 0.0009,
+    bevelSegments = 2,
+  ): THREE.BufferGeometry => {
+    const geo = trackGeo(
+      new THREE.ExtrudeGeometry(shape, {
+        depth: length,
+        bevelEnabled: true,
+        bevelThickness,
+        bevelSize,
+        bevelSegments,
+        curveSegments: 8,
+      }),
+    );
+    geo.translate(0, 0, facingSign > 0 ? zStart : -zStart - length);
+    return geo;
+  };
+
+  const steelTex = getDesertEagleSteelTex();
+  const gripTex = getDesertEagleGripTex();
+  const markTex = getDesertEagleMarkTex();
+  const emblemTex = getDesertEagleEmblemTex();
+
+  // Hard-chrome satin stainless steel palette (keepChrome preserves gleaming reflections even under aggressive scene optimization!)
+  const chromeMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0xdce4ee,
+      map: steelTex,
+      specular: 0xffffff,
+      shininess: 142,
+      emissive: 0x0b0e13,
+      userData: { keepChrome: true },
+    }),
+  );
+  const chromeBrightMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0xcdd6e1,
+      specular: 0xf6f9ff,
+      shininess: 168,
+      emissive: 0x040608,
+      userData: { keepChrome: true },
+    }),
+  );
+  const chromeShadowMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0x768292,
+      specular: 0xe3ecf7,
+      shininess: 112,
+      userData: { keepChrome: true },
+    }),
+  );
+  const matteBlackMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      color: 0x15171b,
+    }),
+  );
+  const brassRoundMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0xc9a34c,
+      specular: 0xffeaa2,
+      shininess: 110,
+    }),
+  );
+  const gripRubberMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      color: 0x1d2025,
+      map: gripTex,
+    }),
+  );
+  const markDecalMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: markTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  const emblemDecalMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: emblemTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  const boreMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x07080a }));
+  const redDotMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xc92620 }));
+  const whiteDotMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xf2fff8 }));
+
+  // 1. Continuous Hard-Chrome Lower Frame + Backward-Slanted Muzzle Prow + Squared Combat Trigger Guard + Upturned Beavertail
+  const frameShape = new THREE.Shape();
+  frameShape.moveTo(-0.056, 0.022); // rear top rail under slide
+  frameShape.lineTo(0.228, 0.022); // full-length horizontal rail forward to muzzle
+  frameShape.lineTo(0.226, 0.015);
+  frameShape.lineTo(0.214, 0.001); // iconic backward-sloping under-muzzle prow!
+  frameShape.lineTo(0.118, 0.001); // flat dust cover underside
+  frameShape.quadraticCurveTo(0.098, 0.001, 0.092, -0.009); // crisp concave swoop down into trigger guard
+  frameShape.lineTo(0.088, -0.038); // squared vertical front wall of trigger guard
+  frameShape.quadraticCurveTo(0.087, -0.042, 0.081, -0.042);
+  frameShape.lineTo(0.036, -0.04); // flat lower guard rail
+  frameShape.quadraticCurveTo(0.022, -0.042, 0.016, -0.053); // smooth rear transition to grip frontstrap
+  frameShape.lineTo(0.003, -0.114); // crisp ~16° grip frontstrap (visible chrome rim!)
+  frameShape.lineTo(-0.003, -0.123); // flared chrome bottom magwell heel rim
+  frameShape.lineTo(-0.068, -0.123);
+  frameShape.quadraticCurveTo(-0.056, -0.062, -0.048, -0.014); // rear backstrap
+  frameShape.quadraticCurveTo(-0.056, 0.004, -0.078, 0.01); // long upturned chrome beavertail!
+  frameShape.quadraticCurveTo(-0.066, 0.022, -0.056, 0.022);
+  frameShape.closePath();
+
+  const tgHole = new THREE.Path();
+  tgHole.moveTo(0.081, -0.004);
+  tgHole.lineTo(0.079, -0.033);
+  tgHole.quadraticCurveTo(0.077, -0.036, 0.071, -0.036);
+  tgHole.lineTo(0.039, -0.034);
+  tgHole.quadraticCurveTo(0.03, -0.026, 0.032, -0.004);
+  tgHole.closePath();
+  frameShape.holes.push(tgHole);
+
+  root.add(new THREE.Mesh(makeSideGeo(frameShape, 0.03, 0.0022, 0.0014, 2, 12), chromeMat));
+
+  // Stepped full-length horizontal side flank rail (signature Desert Eagle mid-step bearing the IMI rollmark!)
+  const midRailGeo = trackGeo(new THREE.BoxGeometry(0.0365, 0.019, 0.242));
+  const midRail = new THREE.Mesh(midRailGeo, chromeMat);
+  midRail.position.set(0, 0.03, zS(0.106));
+  root.add(midRail);
+
+  // Subtle recessed recoil-rod cap at the front chin face (flush flat muzzle underside, no protruding lower tube)
+  const guideRodCap = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0056, 0.0056, 0.005, 12)),
+    chromeShadowMat,
+  );
+  guideRodCap.rotation.x = Math.PI / 2;
+  guideRodCap.position.set(0, 0.011, zS(0.22));
+  root.add(guideRodCap);
+
+  // Thin curved bright-chrome combat trigger
+  const trigShape = new THREE.Shape();
+  trigShape.moveTo(0.052, -0.001);
+  trigShape.quadraticCurveTo(0.041, -0.018, 0.048, -0.032);
+  trigShape.lineTo(0.054, -0.031);
+  trigShape.quadraticCurveTo(0.049, -0.017, 0.059, -0.001);
+  trigShape.closePath();
+  root.add(new THREE.Mesh(makeSideGeo(trigShape, 0.007, 0.0007, 0.0005, 1, 10), chromeBrightMat));
+
+  // Bright-chrome frame controls (matching reference photo!)
+  // 1) Round takedown pin above front of trigger guard
+  const tdPin = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0056, 0.0056, 0.038, 12)),
+    chromeBrightMat,
+  );
+  tdPin.rotation.z = Math.PI / 2;
+  tdPin.position.set(0, 0.011, zS(0.072));
+  root.add(tdPin);
+  // 2) Extended ribbed chrome slide-stop lever (both sides read cleanly in 3/4 view)
+  const slideStopBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0046, 0.007, 0.035)),
+    chromeBrightMat,
+  );
+  slideStopBase.position.set(-xR(0.019), 0.014, zS(0.025));
+  root.add(slideStopBase);
+  const slideStopTip = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0048, 0.0052, 0.018)),
+    chromeShadowMat,
+  );
+  slideStopTip.position.set(-xR(0.02), 0.0145, zS(0.014));
+  root.add(slideStopTip);
+  // 3) Round chrome mag release button at rear bottom corner of trigger guard
+  const magBtn = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0046, 0.0046, 0.0055, 10)),
+    chromeBrightMat,
+  );
+  magBtn.rotation.z = Math.PI / 2;
+  magBtn.position.set(-xR(0.0185), -0.034, zS(0.026));
+  root.add(magBtn);
+
+  // 2. Matte-Black Pebbled Wrap-Around Rubber Grip (leaving chrome frontstrap & heel rim clearly exposed!)
+  const gripShape = new THREE.Shape();
+  gripShape.moveTo(0.014, -0.044);
+  gripShape.lineTo(-0.002, -0.112); // stops just inside chrome frontstrap edge
+  gripShape.lineTo(-0.061, -0.112); // stops just above chrome heel lip
+  gripShape.quadraticCurveTo(-0.071, -0.095, -0.056, -0.046); // ergonomic wrap-around swell
+  gripShape.quadraticCurveTo(-0.048, -0.02, -0.044, -0.004);
+  gripShape.lineTo(-0.022, -0.003);
+  gripShape.quadraticCurveTo(-0.008, -0.012, 0.014, -0.044);
+  gripShape.closePath();
+  root.add(new THREE.Mesh(makeSideGeo(gripShape, 0.0345, 0.0038, 0.0024, 2, 10), gripRubberMat));
+
+  // Matte-black embossed circular IMI crest medallions flush on BOTH grip flanks (NOT bright silver!)
+  const embGeo = trackGeo(new THREE.PlaneGeometry(0.023, 0.023));
+  const rEmb = new THREE.Mesh(embGeo, emblemDecalMat);
+  rEmb.position.set(xR(0.0216), -0.064, zS(-0.026));
+  rEmb.rotation.y = facingSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+  root.add(rEmb);
+  const lEmb = new THREE.Mesh(embGeo, emblemDecalMat);
+  lEmb.position.set(-xR(0.0216), -0.064, zS(-0.026));
+  lEmb.rotation.y = facingSign > 0 ? Math.PI / 2 : -Math.PI / 2;
+  root.add(lEmb);
+
+  // Exposed sleek solid hard-chrome combat hammer spur peeking cleanly above the beavertail
+  const hamShape = new THREE.Shape();
+  hamShape.moveTo(-0.044, 0.02);
+  hamShape.lineTo(-0.068, 0.047);
+  hamShape.quadraticCurveTo(-0.074, 0.046, -0.069, 0.036);
+  hamShape.quadraticCurveTo(-0.06, 0.022, -0.049, 0.016);
+  hamShape.closePath();
+  root.add(new THREE.Mesh(makeSideGeo(hamShape, 0.0082, 0.0008, 0.0005, 1, 8), chromeBrightMat));
+
+  // 3. Heavy Fixed Triangular Upper Barrel Shroud + Concave Semicircular Flute + Integral Top Rail + Black Front Sight
+  const barrelCross = new THREE.Shape();
+  barrelCross.moveTo(-0.0185, 0.037);
+  barrelCross.lineTo(0.0185, 0.037);
+  barrelCross.lineTo(0.0185, 0.044);
+  barrelCross.lineTo(0.0124, 0.059);
+  barrelCross.lineTo(0.0126, 0.064); // integral flat top Weaver rail
+  barrelCross.lineTo(-0.0126, 0.064);
+  barrelCross.lineTo(-0.0124, 0.059);
+  barrelCross.lineTo(-0.0185, 0.044);
+  barrelCross.closePath();
+  root.add(new THREE.Mesh(makeCrossGeo(barrelCross, 0.16, 0.068, 0.0018, 0.0009, 2), chromeMat));
+
+  // Elongated dark-chrome concave side flute running cleanly along the upper barrel flank with rounded rear end!
+  const fluteCapGeo = trackGeo(new THREE.CylinderGeometry(0.0046, 0.0046, 0.0022, 10));
+  fluteCapGeo.rotateZ(Math.PI / 2);
+  for (const side of [-1, 1]) {
+    const fluteBar = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.002, 0.0092, 0.12)),
+      chromeShadowMat,
+    );
+    fluteBar.position.set(side * 0.0156, 0.0525, zS(0.165));
+    fluteBar.rotation.z = side * 0.34;
+    root.add(fluteBar);
+    const fluteCap = new THREE.Mesh(fluteCapGeo, chromeShadowMat);
+    fluteCap.position.set(side * 0.0156, 0.0525, zS(0.105));
+    fluteCap.rotation.z = side * 0.34;
+    root.add(fluteCap);
+  }
+
+  // Exact 2-line stamped IMI rollmark decals flush on the flat stepped mid-rail flanks!
+  const decalGeo = trackGeo(new THREE.PlaneGeometry(0.142, 0.019));
+  const rDecal = new THREE.Mesh(decalGeo, markDecalMat);
+  rDecal.position.set(xR(0.0196), 0.0305, zS(0.128));
+  rDecal.rotation.y = facingSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+  root.add(rDecal);
+  const lDecal = new THREE.Mesh(decalGeo, markDecalMat);
+  lDecal.position.set(-xR(0.0196), 0.0305, zS(0.128));
+  lDecal.rotation.y = facingSign > 0 ? Math.PI / 2 : -Math.PI / 2;
+  root.add(lDecal);
+
+  // Clean recessed Weaver top rail cross-slots (2 crisp notches matching the IMI barrel photo)
+  const slotGeo = trackGeo(new THREE.BoxGeometry(0.025, 0.0024, 0.0075));
+  for (const sz of [0.118, 0.168]) {
+    const slot = new THREE.Mesh(slotGeo, chromeShadowMat);
+    slot.position.set(0, 0.0642, zS(sz));
+    root.add(slot);
+  }
+
+  // Deep recessed circular muzzle barrel crown & hollow .50 AE round bore tube (sits cleanly past ExtrudeGeometry bevel at 0.2298)
+  const crownRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.0112, 0.0028, 10, 20)),
+    chromeBrightMat,
+  );
+  crownRing.position.set(0, 0.044, zS(0.2305));
+  root.add(crownRing);
+  const innerTube = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0102, 0.0102, 0.005, 16, 1, true)),
+    chromeShadowMat,
+  );
+  innerTube.rotation.x = Math.PI / 2;
+  innerTube.position.set(0, 0.044, zS(0.2295));
+  root.add(innerTube);
+  const bore = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.0098, 16)), boreMat);
+  bore.rotation.y = facingSign < 0 ? Math.PI : 0;
+  bore.position.set(0, 0.044, zS(0.2316));
+  root.add(bore);
+
+  // Low-profile matte-black triangular combat front sight
+  const fSightShape = new THREE.Shape();
+  fSightShape.moveTo(0.204, 0.063);
+  fSightShape.lineTo(0.224, 0.063);
+  fSightShape.lineTo(0.22, 0.073);
+  fSightShape.lineTo(0.214, 0.073);
+  fSightShape.lineTo(0.204, 0.065);
+  fSightShape.closePath();
+  root.add(new THREE.Mesh(makeSideGeo(fSightShape, 0.0066, 0.0005, 0.0004, 1, 6), matteBlackMat));
+  const frontDot = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0034, 0.0034, 0.002)),
+    whiteDotMat,
+  );
+  frontDot.position.set(0, 0.069, zS(0.213));
+  root.add(frontDot);
+
+  // Stationary inner steel breech chamber tucked strictly inside the closed flat slide at rest;
+  // revealed cleanly inside the split gap ONLY when the slide blows back 0.072m during firing!
+  const chamberBlock = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.022, 0.0175, 0.05)),
+    chromeShadowMat,
+  );
+  chamberBlock.position.set(0, 0.044, zS(0.043));
+  root.add(chamberBlock);
+  const chamberTop = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0185, 0.005, 0.046)),
+    chromeMat,
+  );
+  chamberTop.position.set(0, 0.0525, zS(0.044));
+  root.add(chamberTop);
+  const ejectGap = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.002, 0.011, 0.04)),
+    boreMat,
+  );
+  ejectGap.position.set(xR(0.0112), 0.0465, zS(0.043));
+  root.add(ejectGap);
+
+  // Gleaming .50 AE brass cartridge rim hidden inside the breech until the slide kicks back!
+  const brassRim = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.005, 0.005, 0.018, 10)),
+    brassRoundMat,
+  );
+  brassRim.rotation.x = Math.PI / 2;
+  brassRim.position.set(xR(0.0068), 0.0465, zS(0.032));
+  root.add(brassRim);
+
+  // 4. Flat Continuous Hard-Chrome Reciprocating Slide (flush with barrel when idle; separates backward on fire!)
+  const slideGroup = new THREE.Group();
+  slideGroup.position.set(0, 0.039, zS(0.012));
+
+  // Cross-section matched exactly to barrelCross (y local +0.025 => world +0.064 flat top rail, meeting barrel at z=0.0662)
+  const slideCross = new THREE.Shape();
+  slideCross.moveTo(-0.0185, -0.017);
+  slideCross.lineTo(0.0185, -0.017);
+  slideCross.lineTo(0.0185, 0.005);
+  slideCross.lineTo(0.0124, 0.02);
+  slideCross.lineTo(0.0126, 0.025);
+  slideCross.lineTo(-0.0126, 0.025);
+  slideCross.lineTo(-0.0124, 0.02);
+  slideCross.lineTo(-0.0185, 0.005);
+  slideCross.closePath();
+  slideGroup.add(new THREE.Mesh(makeCrossGeo(slideCross, 0.116, -0.062, 0.0014, 0.0009, 2), chromeMat));
+
+  // 8 crisp slanted rear cocking serrations leaning top-forward toward the muzzle (exact right-hand rule sign!)
+  const serrGeo = trackGeo(new THREE.BoxGeometry(0.002, 0.024, 0.0023));
+  for (const side of [-1, 1]) {
+    for (let s = 0; s < 8; s++) {
+      const serr = new THREE.Mesh(serrGeo, chromeShadowMat);
+      serr.position.set(side * 0.0188, -0.002, zS(-0.052 + s * 0.0062));
+      serr.rotation.x = facingSign * 0.25;
+      slideGroup.add(serr);
+    }
+  }
+
+  // Iconic circular chrome ambidextrous safety drum + slotted pivot screw + slim serrated paddle + crimson red dot!
+  const safetyDrum = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0092, 0.0092, 0.0395, 16)),
+    chromeMat,
+  );
+  safetyDrum.rotation.z = Math.PI / 2;
+  safetyDrum.position.set(0, 0.01, zS(-0.032));
+  slideGroup.add(safetyDrum);
+  for (const side of [-1, 1]) {
+    // Recessed slotted screw head inside rear face of safety drum
+    const screwRing = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.005, 0.005, 0.0024, 12)),
+      chromeShadowMat,
+    );
+    screwRing.rotation.z = Math.PI / 2;
+    screwRing.position.set(side * 0.0202, 0.01, zS(-0.032));
+    slideGroup.add(screwRing);
+    const screwSlot = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0012, 0.0082, 0.0016)),
+      matteBlackMat,
+    );
+    screwSlot.position.set(side * 0.0211, 0.01, zS(-0.032));
+    screwSlot.rotation.x = facingSign * 0.35;
+    slideGroup.add(screwSlot);
+
+    // Slim chrome serrated thumb paddle extending forward-down
+    const paddle = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.005, 0.014, 0.0074)),
+      chromeMat,
+    );
+    paddle.position.set(side * 0.021, 0.009, zS(-0.023));
+    paddle.rotation.x = facingSign * -0.4;
+    slideGroup.add(paddle);
+
+    // Crisp crimson red fire-ready indicator dot nestled right beside the drum
+    const fDot = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0018, 0.0036, 0.0036)),
+      redDotMat,
+    );
+    fDot.position.set(side * 0.0195, 0.004, zS(-0.027));
+    slideGroup.add(fDot);
+  }
+
+  // High matte-black dovetail combat rear sight (twin ears forming crisp ADS notch + white dots)
+  const rsBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.025, 0.007, 0.016)),
+    matteBlackMat,
+  );
+  rsBase.position.set(0, 0.027, zS(-0.046));
+  slideGroup.add(rsBase);
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0082, 0.012, 0.013)),
+      matteBlackMat,
+    );
+    ear.position.set(side * 0.0082, 0.032, zS(-0.046));
+    slideGroup.add(ear);
+    const rDot = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0032, 0.0032, 0.002)),
+      whiteDotMat,
+    );
+    rDot.position.set(side * 0.0082, 0.032, zS(-0.053));
+    slideGroup.add(rDot);
+  }
+
+  mergeStaticMeshesByMaterial(slideGroup, { trackGeo });
+  root.add(slideGroup);
+
+  // 5. Removable Tapered 7-Round .50 AE Magazine + Exposed Chrome Baseplate Lip
+  const magGroup = new THREE.Group();
+  magGroup.position.set(0, -0.106, zS(-0.03));
+
+  const magBody = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.025, 0.104, 0.042)),
+    chromeMat,
+  );
+  magBody.position.set(0, 0.044, zS(0.005));
+  magBody.rotation.x = facingSign * 0.24;
+  magGroup.add(magBody);
+
+  const holeGeo = trackGeo(new THREE.BoxGeometry(0.0265, 0.0042, 0.0042));
+  for (let w = 0; w < 4; w++) {
+    const wy = 0.018 + w * 0.018;
+    const hole = new THREE.Mesh(holeGeo, boreMat);
+    hole.position.set(0, wy, zS(-0.002 + w * 0.0044));
+    magGroup.add(hole);
+  }
+
+  const topRound = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0064, 0.0068, 0.04, 10)),
+    brassRoundMat,
+  );
+  topRound.rotation.x = Math.PI / 2;
+  topRound.position.set(0, 0.095, zS(0.016));
+  magGroup.add(topRound);
+
+  // Flat chrome steel magazine floorplate lip flush under the exposed chrome magwell heel!
+  const magBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.029, 0.007, 0.054)),
+    chromeBrightMat,
+  );
+  magBase.position.set(0, -0.02, zS(-0.004));
+  magGroup.add(magBase);
+  const magLip = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.022, 0.004, 0.058)),
+    chromeShadowMat,
+  );
+  magLip.position.set(0, -0.0245, zS(-0.004));
+  magGroup.add(magLip);
+
+  mergeStaticMeshesByMaterial(magGroup, { trackGeo });
+  root.add(magGroup);
+
+  const muzzleAnchor = new THREE.Object3D();
+  muzzleAnchor.position.set(0, 0.039, zS(0.248));
+  root.add(muzzleAnchor);
+
+  const ejectAnchor = new THREE.Object3D();
+  ejectAnchor.position.set(xR(0.03), 0.058, zS(0.048));
+  root.add(ejectAnchor);
+
+  // Massive .50 AE fireball muzzle flash cone
+  const flashGeo = trackGeo(
+    new THREE.ConeGeometry(firstPerson ? 0.14 : 0.16, firstPerson ? 0.34 : 0.42, 8),
+  );
+  flashGeo.rotateX(facingSign > 0 ? Math.PI / 2 : -Math.PI / 2);
+  const muzzleFlash = new THREE.Mesh(flashGeo, muzzleMat);
+  muzzleFlash.position.set(0, 0.039, zS(firstPerson ? 0.4 : 0.45));
+  muzzleFlash.visible = false;
+  root.add(muzzleFlash);
+
+  return { slideGroup, magGroup, muzzleAnchor, ejectAnchor, muzzleFlash };
+}
+
+/**
+ * Museum-Grade Benelli M4 Super 90 (M1014) 12-Gauge Tactical Semi-Auto Combat Shotgun:
+ * - Signature collapsible/telescoping skeletonized stock with raised cheek comb, rubber buttpad & pistol grip
+ * - Heavy anodized receiver with full-length top Picatinny rail, rear ghost-ring peep sight & twin ears
+ * - Iconic left-side 6-shell tactical side-saddle holding gleaming red-and-brass 12-gauge buckshot hulls
+ * - Dual-lobe ribbed tactical polymer forend with exposed twin stainless ARGO gas piston plugs
+ * - Dual-tube silhouette: heavy 18.5" chrome-lined 12GA barrel + extended 7-round magazine tube & clamp band
+ * - Reciprocating gleaming chrome bolt carrier + oversized knurled tactical charging handle
+ * - Winged front sight tower with bright fiber-optic red bead aligned cleanly with the rear ghost-ring peep
+ * - Animated thumb-fed 12GA red buckshot shell (reloadShellGroup) for manual R reload!
+ */
+function populateBenelliM4Assembly(
+  root: THREE.Group,
+  facingSign: 1 | -1,
+  firstPerson: boolean,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackMat: <T extends THREE.Material>(m: T) => T,
+  muzzleMat: THREE.Material,
+): {
+  boltGroup: THREE.Group;
+  reloadShellGroup: THREE.Group;
+  muzzleAnchor: THREE.Object3D;
+  ejectAnchor: THREE.Object3D;
+  muzzleFlash: THREE.Mesh;
+} {
+  const zS = (z: number) => z * facingSign;
+  const xR = (x: number) => -facingSign * x; // true right side in BOTH 1P & 3P
+
+  const makeSideGeo = (
+    shape: THREE.Shape,
+    depth: number,
+    bevelThickness = 0.0014,
+    bevelSize = 0.0011,
+    bevelSegments = 2,
+    curveSegments = 10,
+  ): THREE.BufferGeometry => {
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: true,
+      bevelThickness,
+      bevelSize,
+      bevelSegments,
+      curveSegments,
+    });
+    geo.translate(0, 0, -depth * 0.5);
+    geo.rotateY(facingSign > 0 ? -Math.PI / 2 : Math.PI / 2);
+    return trackGeo(geo);
+  };
+
+  // Authentic Benelli M4 tactical anodized steel & polymer palette
+  const anodizedMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x22262c }));
+  const polymerMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x1a1d22 }));
+  const barrelMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0x2f353d,
+      specular: 0x9aa8ba,
+      shininess: 98,
+    }),
+  );
+  const chromeBoltMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0xd0d8e4,
+      specular: 0xffffff,
+      shininess: 124,
+    }),
+  );
+  const shellRedMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0xb8241c,
+      specular: 0xffa89e,
+      shininess: 95,
+    }),
+  );
+  const shellBrassMat = trackMat(
+    new THREE.MeshPhongMaterial({
+      color: 0xc9a34c,
+      specular: 0xffeaa2,
+      shininess: 108,
+    }),
+  );
+  const boreMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x07080a }));
+  const fiberRedMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xff3b2f }));
+  const whiteDotMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xeefff5 }));
+
+  // 1. Iconic Telescoping / Collapsible Benelli M4 Skeletonized Pistol-Grip Stock
+  // Buffer recoil tube strut extending straight back from receiver
+  const tubeGeo = trackGeo(new THREE.CylinderGeometry(0.0115, 0.0125, 0.255, 10));
+  tubeGeo.rotateX(Math.PI / 2);
+  const bufferTube = new THREE.Mesh(tubeGeo, anodizedMat);
+  bufferTube.position.set(0, 0.011, zS(-0.172));
+  bufferTube.rotation.x = facingSign * -0.07;
+  root.add(bufferTube);
+
+  // Contoured Benelli M4 sloped rubberized pistol grip
+  const gripShape = new THREE.Shape();
+  gripShape.moveTo(-0.025, 0.002);
+  gripShape.lineTo(-0.044, -0.098);
+  gripShape.lineTo(-0.088, -0.106);
+  gripShape.quadraticCurveTo(-0.076, -0.056, -0.072, -0.002);
+  gripShape.closePath();
+  root.add(new THREE.Mesh(makeSideGeo(gripShape, 0.031, 0.0028, 0.002, 2, 10), polymerMat));
+
+  // Sliding collapsible buttstock body with signature raised cheek-rest comb & ribbed recoil pad
+  const stockShape = new THREE.Shape();
+  stockShape.moveTo(-0.155, 0.02);
+  stockShape.lineTo(-0.295, 0.016);
+  stockShape.lineTo(-0.305, -0.106);
+  stockShape.lineTo(-0.278, -0.108);
+  stockShape.lineTo(-0.268, -0.068);
+  stockShape.quadraticCurveTo(-0.215, -0.036, -0.16, -0.02);
+  stockShape.closePath();
+  const stockHole = new THREE.Path();
+  stockHole.moveTo(-0.195, -0.014);
+  stockHole.lineTo(-0.256, -0.016);
+  stockHole.lineTo(-0.256, -0.048);
+  stockHole.quadraticCurveTo(-0.222, -0.036, -0.195, -0.022);
+  stockHole.closePath();
+  stockShape.holes.push(stockHole);
+  root.add(new THREE.Mesh(makeSideGeo(stockShape, 0.029, 0.0022, 0.0018, 2, 10), polymerMat));
+
+  // Raised Benelli M4 cheek riser pad on top of stock tube
+  const cheekPad = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.033, 0.018, 0.135)),
+    polymerMat,
+  );
+  cheekPad.position.set(0, 0.026, zS(-0.218));
+  root.add(cheekPad);
+
+  // Thick ribbed rubber buttpad
+  const buttPad = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.034, 0.126, 0.018)),
+    polymerMat,
+  );
+  buttPad.position.set(0, -0.044, zS(-0.308));
+  root.add(buttPad);
+
+  // 2. Heavy Machined Anodized Receiver + Top Picatinny Rail + Ghost-Ring Sight + Ejection Port
+  const recShape = new THREE.Shape();
+  recShape.moveTo(-0.048, 0.052);
+  recShape.lineTo(0.172, 0.052);
+  recShape.lineTo(0.184, 0.044);
+  recShape.lineTo(0.184, 0.0);
+  recShape.lineTo(0.01, 0.0);
+  recShape.lineTo(-0.048, 0.004);
+  recShape.closePath();
+  root.add(new THREE.Mesh(makeSideGeo(recShape, 0.037, 0.0024, 0.0016, 2, 8), anodizedMat));
+
+  // Beveled top receiver dome crown + full-length MIL-STD-1913 Picatinny rail
+  const topRailBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.024, 0.0085, 0.178)),
+    anodizedMat,
+  );
+  topRailBase.position.set(0, 0.056, zS(0.056));
+  root.add(topRailBase);
+  const railSlotGeo = trackGeo(new THREE.BoxGeometry(0.0255, 0.0038, 0.0075));
+  for (let i = 0; i < 8; i++) {
+    const slot = new THREE.Mesh(railSlotGeo, barrelMat);
+    slot.position.set(0, 0.0612, zS(-0.022 + i * 0.022));
+    root.add(slot);
+  }
+
+  // Signature Benelli M4 Ghost-Ring Rear Sight (open peep ring + twin protective ears + white dots!)
+  const grRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.0072, 0.002, 6, 16)),
+    anodizedMat,
+  );
+  grRing.position.set(0, 0.073, zS(-0.012));
+  root.add(grRing);
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0055, 0.02, 0.018)),
+      anodizedMat,
+    );
+    ear.position.set(side * 0.0135, 0.069, zS(-0.012));
+    root.add(ear);
+    const dot = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0034, 0.0034, 0.002)),
+      whiteDotMat,
+    );
+    dot.position.set(side * 0.0135, 0.072, zS(-0.0218));
+    root.add(dot);
+  }
+
+  // Hollow stamped trigger guard housing + curved trigger + oversized right-side bolt-release button
+  const tgShape = new THREE.Shape();
+  tgShape.moveTo(0.062, 0.002);
+  tgShape.lineTo(0.056, -0.032);
+  tgShape.quadraticCurveTo(0.028, -0.036, 0.0, -0.03);
+  tgShape.lineTo(-0.012, 0.002);
+  tgShape.closePath();
+  const tgHole = new THREE.Path();
+  tgHole.moveTo(0.052, -0.003);
+  tgHole.lineTo(0.048, -0.026);
+  tgHole.quadraticCurveTo(0.028, -0.029, 0.008, -0.024);
+  tgHole.lineTo(0.0, -0.003);
+  tgHole.closePath();
+  tgShape.holes.push(tgHole);
+  root.add(new THREE.Mesh(makeSideGeo(tgShape, 0.02, 0.001, 0.0008, 1, 8), polymerMat));
+
+  const trigger = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.006, 0.022, 0.008)),
+    chromeBoltMat,
+  );
+  trigger.position.set(0, -0.016, zS(0.018));
+  trigger.rotation.x = facingSign * -0.22;
+  root.add(trigger);
+
+  // Oversized round tactical bolt-release button on right flank
+  const boltRel = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0068, 0.0068, 0.006, 12)),
+    chromeBoltMat,
+  );
+  boltRel.rotation.z = Math.PI / 2;
+  boltRel.position.set(xR(0.022), 0.014, zS(0.118));
+  root.add(boltRel);
+
+  // Iconic Left-Side 6-Shell Tactical Side-Saddle Carrier holding 6 gleaming RED 12-gauge shells!
+  const saddleBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.012, 0.036, 0.132)),
+    polymerMat,
+  );
+  saddleBase.position.set(-xR(0.026), 0.026, zS(0.068));
+  root.add(saddleBase);
+
+  const hullGeo = trackGeo(new THREE.CylinderGeometry(0.0084, 0.0084, 0.048, 10));
+  const baseBrassGeo = trackGeo(new THREE.CylinderGeometry(0.0088, 0.0088, 0.014, 10));
+  for (let i = 0; i < 6; i++) {
+    const sz = zS(0.014 + i * 0.0215);
+    const hull = new THREE.Mesh(hullGeo, shellRedMat);
+    hull.position.set(-xR(0.032), 0.03, sz);
+    root.add(hull);
+    const brass = new THREE.Mesh(baseBrassGeo, shellBrassMat);
+    brass.position.set(-xR(0.032), 0.008, sz);
+    root.add(brass);
+  }
+
+  // Dark recessed right ejection port
+  const ejectionPort = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.01, 0.021, 0.088)),
+    boreMat,
+  );
+  ejectionPort.position.set(xR(0.018), 0.032, zS(0.088));
+  root.add(ejectionPort);
+
+  // Gleaming Chrome Reciprocating Rotating Bolt Carrier + Oversized Knurled Tactical Charging Handle!
+  const boltGroup = new THREE.Group();
+  boltGroup.position.set(xR(0.014), 0.032, zS(0.098));
+  const boltBodyGeo = trackGeo(new THREE.CylinderGeometry(0.0108, 0.0108, 0.072, 12));
+  boltBodyGeo.rotateX(Math.PI / 2);
+  boltGroup.add(new THREE.Mesh(boltBodyGeo, chromeBoltMat));
+  // Oversized round cylindrical M4 tactical charging handle knob
+  const handleGeo = trackGeo(new THREE.CylinderGeometry(0.0072, 0.0055, 0.036, 10));
+  handleGeo.rotateZ(Math.PI / 2);
+  const handle = new THREE.Mesh(handleGeo, chromeBoltMat);
+  handle.position.set(xR(0.019), 0, zS(0.012));
+  boltGroup.add(handle);
+  mergeStaticMeshesByMaterial(boltGroup, { trackGeo });
+  root.add(boltGroup);
+
+  // 3. Iconic Dual-Lobe M4 Ribbed Polymer Forend Handguard + Twin ARGO Gas Piston Plugs!
+  const fgGeo = trackGeo(new THREE.CylinderGeometry(0.0235, 0.0245, 0.215, 12));
+  fgGeo.rotateX(Math.PI / 2);
+  const forend = new THREE.Mesh(fgGeo, polymerMat);
+  forend.scale.set(0.95, 1.15, 1);
+  forend.position.set(0, 0.014, zS(0.295));
+  root.add(forend);
+
+  // Molded horizontal tactile ribs along forend flanks
+  const ribGeo = trackGeo(new THREE.BoxGeometry(0.048, 0.0045, 0.009));
+  for (let r = 0; r < 6; r++) {
+    const rib = new THREE.Mesh(ribGeo, anodizedMat);
+    rib.position.set(0, 0.004, zS(0.215 + r * 0.03));
+    root.add(rib);
+  }
+
+  // Twin gleaming stainless ARGO gas piston plugs peeking out in front of the handguard
+  const argoGeo = trackGeo(new THREE.CylinderGeometry(0.0072, 0.0072, 0.048, 10));
+  argoGeo.rotateX(Math.PI / 2);
+  for (const side of [-1, 1]) {
+    const plug = new THREE.Mesh(argoGeo, chromeBoltMat);
+    plug.position.set(side * 0.0138, 0.019, zS(0.422));
+    root.add(plug);
+  }
+
+  // 4. Signature Dual-Tube Silhouette: Heavy 18.5" Barrel + Full-Length 7-Rd Extended Mag Tube!
+  const barrelGeo = trackGeo(new THREE.CylinderGeometry(0.0128, 0.0138, 0.485, 14));
+  barrelGeo.rotateX(Math.PI / 2);
+  const barrel = new THREE.Mesh(barrelGeo, barrelMat);
+  barrel.position.set(0, 0.036, zS(0.42));
+  root.add(barrel);
+
+  // Deep recessed 12-gauge muzzle bore cavity
+  const bore = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.0108, 14)), boreMat);
+  bore.rotation.y = facingSign < 0 ? Math.PI : 0;
+  bore.position.set(0, 0.036, zS(0.6635));
+  root.add(bore);
+
+  // Full-length 7-round extended steel magazine tube underneath the barrel + knurled end cap
+  const magTubeGeo = trackGeo(new THREE.CylinderGeometry(0.0122, 0.0122, 0.445, 12));
+  magTubeGeo.rotateX(Math.PI / 2);
+  const magTube = new THREE.Mesh(magTubeGeo, barrelMat);
+  magTube.position.set(0, 0.008, zS(0.405));
+  root.add(magTube);
+
+  const magCapGeo = trackGeo(new THREE.CylinderGeometry(0.0134, 0.0134, 0.022, 12));
+  magCapGeo.rotateX(Math.PI / 2);
+  const magCap = new THREE.Mesh(magCapGeo, anodizedMat);
+  magCap.position.set(0, 0.008, zS(0.632));
+  root.add(magCap);
+
+  // Machined steel barrel/mag clamp band + left tactical sling swivel
+  const clamp = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.031, 0.056, 0.02)),
+    anodizedMat,
+  );
+  clamp.position.set(0, 0.022, zS(0.558));
+  root.add(clamp);
+  const frontSwivel = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.011, 0.0024, 6, 12)),
+    chromeBoltMat,
+  );
+  frontSwivel.rotation.y = Math.PI / 2;
+  frontSwivel.position.set(-xR(0.02), 0.008, zS(0.558));
+  root.add(frontSwivel);
+
+  // Elevated winged front sight tower + bright glowing red fiber-optic bead aligned to ghost-ring!
+  const fsBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.018, 0.024, 0.024)),
+    anodizedMat,
+  );
+  fsBase.position.set(0, 0.056, zS(0.625));
+  root.add(fsBase);
+  for (const side of [-1, 1]) {
+    const fEar = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.0042, 0.022, 0.022)),
+      anodizedMat,
+    );
+    fEar.position.set(side * 0.01, 0.068, zS(0.625));
+    root.add(fEar);
+  }
+  const fPost = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0042, 0.013, 0.0055)),
+    anodizedMat,
+  );
+  fPost.position.set(0, 0.068, zS(0.625));
+  root.add(fPost);
+  const fBead = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.0038, 8, 8)),
+    fiberRedMat,
+  );
+  fBead.position.set(0, 0.073, zS(0.624));
+  root.add(fBead);
+
+  // 5. Animated Thumb-Fed 12GA Red Buckshot Reload Shell (pops up underneath loading port on R!)
+  const reloadShellGroup = new THREE.Group();
+  reloadShellGroup.visible = false;
+  reloadShellGroup.position.set(0, -0.06, zS(0.11));
+  const rHullGeo = trackGeo(new THREE.CylinderGeometry(0.0088, 0.0088, 0.052, 10));
+  rHullGeo.rotateX(Math.PI / 2);
+  reloadShellGroup.add(new THREE.Mesh(rHullGeo, shellRedMat));
+  const rBrassGeo = trackGeo(new THREE.CylinderGeometry(0.0092, 0.0092, 0.016, 10));
+  rBrassGeo.rotateX(Math.PI / 2);
+  const rBrass = new THREE.Mesh(rBrassGeo, shellBrassMat);
+  rBrass.position.set(0, 0, zS(-0.028));
+  reloadShellGroup.add(rBrass);
+  mergeStaticMeshesByMaterial(reloadShellGroup, { trackGeo });
+  root.add(reloadShellGroup);
+
+  const muzzleAnchor = new THREE.Object3D();
+  muzzleAnchor.position.set(0, 0.036, zS(0.682));
+  root.add(muzzleAnchor);
+
+  const ejectAnchor = new THREE.Object3D();
+  ejectAnchor.position.set(xR(0.036), 0.036, zS(0.092));
+  root.add(ejectAnchor);
+
+  // Huge fiery 12-gauge combat shotgun muzzle blast cone
+  const flashGeo = trackGeo(
+    new THREE.ConeGeometry(firstPerson ? 0.165 : 0.19, firstPerson ? 0.38 : 0.46, 9),
+  );
+  flashGeo.rotateX(facingSign > 0 ? Math.PI / 2 : -Math.PI / 2);
+  const muzzleFlash = new THREE.Mesh(flashGeo, muzzleMat);
+  muzzleFlash.position.set(0, 0.036, zS(firstPerson ? 0.85 : 0.9));
+  muzzleFlash.visible = false;
+  root.add(muzzleFlash);
+
+  return { boltGroup, reloadShellGroup, muzzleAnchor, ejectAnchor, muzzleFlash };
+}
+
 export interface ChiangCommanderRig {
   rig: CraftsmanRig;
   capePivot: THREE.Group;
@@ -1984,6 +3166,18 @@ export interface ChiangCommanderRig {
   pistolMuzzleFlash: THREE.Mesh;
   c96Bolt: THREE.Object3D;
   c96EjectAnchor: THREE.Object3D;
+  deagleGroup: THREE.Group;
+  deagleMuzzleAnchor: THREE.Object3D;
+  deagleMuzzleFlash: THREE.Mesh;
+  deagleSlide: THREE.Object3D;
+  deagleMag: THREE.Group;
+  deagleEjectAnchor: THREE.Object3D;
+  benelliM4Group: THREE.Group;
+  benelliM4MuzzleAnchor: THREE.Object3D;
+  benelliM4MuzzleFlash: THREE.Mesh;
+  benelliM4Bolt: THREE.Object3D;
+  benelliM4ReloadShell: THREE.Group;
+  benelliM4EjectAnchor: THREE.Object3D;
   ak47Group: THREE.Group;
   ak47MuzzleAnchor: THREE.Object3D;
   ak47MuzzleFlash: THREE.Mesh;
@@ -2043,7 +3237,7 @@ export interface ChiangCommanderRig {
     active: boolean;
     hitApplied: boolean;
     isHeadshot: boolean;
-    targetKind: 'none' | 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship';
+    targetKind: 'none' | 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship';
     targetIdx: number;
   }>;
   impactSparks: Array<{
@@ -2707,6 +3901,46 @@ export function buildChiangCommander(
     trackGeo,
   });
 
+  // 8B4. Right Hand Alternate Weapon: Iconic Chrome Desert Eagle Mark XIX (.50 AE)
+  const deagleGroup = new THREE.Group();
+  deagleGroup.position.set(0, -0.21, 0.08);
+  deagleGroup.rotation.x = Math.PI * 0.46;
+  deagleGroup.visible = false;
+  rig.rightForearm.add(deagleGroup);
+
+  const {
+    slideGroup: deagleSlide,
+    magGroup: deagleMag,
+    muzzleAnchor: deagleMuzzleAnchor,
+    ejectAnchor: deagleEjectAnchor,
+    muzzleFlash: deagleMuzzleFlash,
+  } = populateDesertEagleAssembly(deagleGroup, 1, false, trackGeo, trackMat, muzzleMat);
+
+  mergeStaticMeshesByMaterial(deagleGroup, {
+    skip: new Set<THREE.Object3D>([deagleSlide, deagleMag, deagleMuzzleFlash]),
+    trackGeo,
+  });
+
+  // 8B5. Right Hand Alternate Weapon: Benelli M4 Super 90 (M1014) 12GA Combat Shotgun
+  const benelliM4Group = new THREE.Group();
+  benelliM4Group.position.set(0, -0.21, 0.08);
+  benelliM4Group.rotation.x = Math.PI * 0.46;
+  benelliM4Group.visible = false;
+  rig.rightForearm.add(benelliM4Group);
+
+  const {
+    boltGroup: benelliM4Bolt,
+    reloadShellGroup: benelliM4ReloadShell,
+    muzzleAnchor: benelliM4MuzzleAnchor,
+    ejectAnchor: benelliM4EjectAnchor,
+    muzzleFlash: benelliM4MuzzleFlash,
+  } = populateBenelliM4Assembly(benelliM4Group, 1, false, trackGeo, trackMat, muzzleMat);
+
+  mergeStaticMeshesByMaterial(benelliM4Group, {
+    skip: new Set<THREE.Object3D>([benelliM4Bolt, benelliM4ReloadShell, benelliM4MuzzleFlash]),
+    trackGeo,
+  });
+
   // 8C. Right Hand Alternate Weapon: High-Detail WWII Sten Mk II Submachine Gun (高細節二戰斯登二型衝鋒槍)
   const stenTubeMat = trackMat(
     new THREE.MeshPhongMaterial({
@@ -3051,7 +4285,7 @@ export function buildChiangCommander(
 
   const glock18Group = new THREE.Group();
   glock18Group.position.set(0, -0.21, 0.09);
-  glock18Group.rotation.x = Math.PI * 0.48;
+  glock18Group.rotation.x = Math.PI * 0.46;
   glock18Group.visible = false;
   rig.rightForearm.add(glock18Group);
 
@@ -3068,8 +4302,16 @@ export function buildChiangCommander(
   g18GripStipple.rotation.x = -0.35;
   glock18Group.add(g18GripStipple);
 
+  // Seamless polymer dust-cover extension matching the shortened Glock 18 slide tip
+  const g18DustExt = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0292, 0.022, 0.032)),
+    glockPolymerMat,
+  );
+  g18DustExt.position.set(0, 0.0165, 0.188);
+  glock18Group.add(g18DustExt);
+
   const g18RailNotch = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0302, 0.0045, 0.009)), c96BreechMat);
-  g18RailNotch.position.set(0, 0.006, 0.145);
+  g18RailNotch.position.set(0, 0.007, 0.18);
   glock18Group.add(g18RailNotch);
 
   // Authentic Flush-Fit 17-Round Factory Glock Magazine Floorplate (clean real-world proportion!)
@@ -3100,10 +4342,10 @@ export function buildChiangCommander(
   glock18Group.add(g18SlideStop);
 
   // 2. Cold-Hammer-Forged Steel Barrel, Flush Square Chamber Locking Hood & Captive Recoil Guide Rod Nose
-  const g18InnerBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.0086, 0.0086, 0.194, 12));
+  const g18InnerBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.0086, 0.0086, 0.214, 12));
   g18InnerBarrelGeo.rotateX(Math.PI / 2);
   const g18InnerBarrel = new THREE.Mesh(g18InnerBarrelGeo, glockBarrelSteelMat);
-  g18InnerBarrel.position.set(0, 0.041, 0.088);
+  g18InnerBarrel.position.set(0, 0.041, 0.098);
   glock18Group.add(g18InnerBarrel);
 
   // Authentic flush square Glock barrel locking hood sitting visibly inside the open ejection port!
@@ -3111,10 +4353,10 @@ export function buildChiangCommander(
   g18ChamberHood.position.set(-0.002, 0.0445, 0.072);
   glock18Group.add(g18ChamberHood);
 
-  const g18GuideRodGeo = trackGeo(new THREE.CylinderGeometry(0.0046, 0.0046, 0.125, 8));
+  const g18GuideRodGeo = trackGeo(new THREE.CylinderGeometry(0.0046, 0.0046, 0.145, 8));
   g18GuideRodGeo.rotateX(Math.PI / 2);
   const g18GuideRod = new THREE.Mesh(g18GuideRodGeo, glockBarrelSteelMat);
-  g18GuideRod.position.set(0, 0.03, 0.118);
+  g18GuideRod.position.set(0, 0.03, 0.128);
   glock18Group.add(g18GuideRod);
 
   // 3. Slim Realistic Extruded Beveled nDLC Tenifer Glock 18C Slide (True Open Ejection Port Cutout!)
@@ -3122,19 +4364,19 @@ export function buildChiangCommander(
   glock18Slide.position.set(0, 0.042, 0.072);
   glock18Group.add(glock18Slide);
 
-  // Rear slide body (-0.095..-0.022) + Front slide body (+0.022..+0.112) + Left bridge rail across ejection port
+  // Rear slide body (-0.120..-0.022, flush with frame rear) + Front slide body (+0.022..+0.132)
   const g18SlideRear = new THREE.Mesh(
-    createRealGlockSlideSectionGeo(0.0285, 0.025, 0.073, 0.0038, trackGeo),
+    createRealGlockSlideSectionGeo(0.0285, 0.025, 0.098, 0.0038, trackGeo),
     glockSlideMat,
   );
-  g18SlideRear.position.set(0, 0, -0.0585);
+  g18SlideRear.position.set(0, 0, -0.071);
   glock18Slide.add(g18SlideRear);
 
   const g18SlideFront = new THREE.Mesh(
-    createRealGlockSlideSectionGeo(0.0285, 0.025, 0.09, 0.0038, trackGeo),
+    createRealGlockSlideSectionGeo(0.0285, 0.025, 0.11, 0.0038, trackGeo),
     glockSlideMat,
   );
-  g18SlideFront.position.set(0, 0, 0.067);
+  g18SlideFront.position.set(0, 0, 0.077);
   glock18Slide.add(g18SlideFront);
 
   const g18SlideLeftWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0075, 0.024, 0.046)), glockSlideMat);
@@ -3145,10 +4387,10 @@ export function buildChiangCommander(
   g18SlideRightSill.position.set(0, -0.009, 0.0);
   glock18Slide.add(g18SlideRightSill);
 
-  // Laser-engraved "GLOCK 18C AUSTRIA 9x19" left slide markings (+X in 3P)
-  const g18LeftMark = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.115, 0.019)), glockEngraveMat);
+  // Laser-engraved "GLOCK 18C AUSTRIA 9x19" left slide markings (+X in 3P, clear of ejection port seam)
+  const g18LeftMark = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.092, 0.018)), glockEngraveMat);
   g18LeftMark.rotation.y = Math.PI / 2;
-  g18LeftMark.position.set(0.0148, 0.0, 0.018);
+  g18LeftMark.position.set(0.0148, 0.0, 0.075);
   glock18Slide.add(g18LeftMark);
 
   // Machined external steel extractor claw (-X right side in 3P) + 6 indented rear slide serrations
@@ -3159,35 +4401,35 @@ export function buildChiangCommander(
   const g18SerrGeo = trackGeo(new THREE.BoxGeometry(0.0298, 0.02, 0.0026));
   for (let sr = 0; sr < 6; sr++) {
     const rib = new THREE.Mesh(g18SerrGeo, c96BreechMat);
-    rib.position.set(0, -0.001, -0.046 - sr * 0.0074);
+    rib.position.set(0, -0.001, -0.068 - sr * 0.0076);
     glock18Slide.add(rib);
   }
 
   // Glock 18C top slide compensator cutout window + compact left-rear rotary full-auto selector
-  const g18CompWindow = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.0038, 0.032)), c96BreechMat);
-  g18CompWindow.position.set(0, 0.0124, 0.072);
+  const g18CompWindow = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.0038, 0.028)), c96BreechMat);
+  g18CompWindow.position.set(0, 0.0124, 0.095);
   glock18Slide.add(g18CompWindow);
 
   const g18SelectorDrum = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.0068, 0.0068, 0.0065, 10)), glockBarrelSteelMat);
   g18SelectorDrum.rotation.z = Math.PI / 2;
-  g18SelectorDrum.position.set(0.0155, 0.001, -0.076);
+  g18SelectorDrum.position.set(0.0155, 0.001, -0.101);
   glock18Slide.add(g18SelectorDrum);
   const g18SelectorPaddle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.004, 0.0065, 0.017)), glockSlideMat);
-  g18SelectorPaddle.position.set(0.0172, -0.002, -0.082);
+  g18SelectorPaddle.position.set(0.0172, -0.002, -0.107);
   g18SelectorPaddle.rotation.x = 0.25;
   glock18Slide.add(g18SelectorPaddle);
 
   // Recessed muzzle bore + factory contrast iron sights
   const g18MuzzleBore = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.0056, 10)), c96BreechMat);
-  g18MuzzleBore.position.set(0, 0, 0.1128);
+  g18MuzzleBore.position.set(0, 0, 0.1328);
   glock18Slide.add(g18MuzzleBore);
 
   const g18FrontSight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0048, 0.0085, 0.009)), glockSightWhiteMat);
-  g18FrontSight.position.set(0, 0.0165, 0.098);
+  g18FrontSight.position.set(0, 0.0165, 0.118);
   glock18Slide.add(g18FrontSight);
 
   const g18RearSight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.018, 0.0085, 0.009)), glockPolymerMat);
-  g18RearSight.position.set(0, 0.0165, -0.084);
+  g18RearSight.position.set(0, 0.0165, -0.109);
   glock18Slide.add(g18RearSight);
 
   const glock18EjectAnchor = new THREE.Object3D();
@@ -3195,13 +4437,13 @@ export function buildChiangCommander(
   glock18Group.add(glock18EjectAnchor);
 
   const glock18MuzzleAnchor = new THREE.Object3D();
-  glock18MuzzleAnchor.position.set(0, 0.042, 0.195);
+  glock18MuzzleAnchor.position.set(0, 0.042, 0.215);
   glock18Group.add(glock18MuzzleAnchor);
 
   const g18FlashGeo = trackGeo(new THREE.ConeGeometry(0.11, 0.34, 7));
   g18FlashGeo.rotateX(Math.PI / 2);
   const glock18MuzzleFlash = new THREE.Mesh(g18FlashGeo, muzzleMat);
-  glock18MuzzleFlash.position.set(0, 0.042, 0.33);
+  glock18MuzzleFlash.position.set(0, 0.042, 0.35);
   glock18MuzzleFlash.visible = false;
   glock18Group.add(glock18MuzzleFlash);
 
@@ -3295,7 +4537,7 @@ export function buildChiangCommander(
   ppshGroup.add(ppshReceiver);
 
   const ppshTopCoverGeo = trackGeo(new THREE.CylinderGeometry(0.019, 0.019, 0.21, 12, 1, false, -Math.PI * 0.5, Math.PI));
-  ppshTopCoverGeo.rotateX(Math.PI / 2);
+  ppshTopCoverGeo.rotateX(-Math.PI / 2);
   const ppshTopCover = new THREE.Mesh(ppshTopCoverGeo, ppshSteelMat);
   ppshTopCover.position.set(0, 0.046, 0.105);
   ppshGroup.add(ppshTopCover);
@@ -3627,7 +4869,7 @@ export function buildChiangCommander(
       active: false,
       hitApplied: true,
       isHeadshot: false,
-      targetKind: 'none' as 'none' | 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship',
+      targetKind: 'none' as 'none' | 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship',
       targetIdx: -1,
     };
   });
@@ -3661,6 +4903,8 @@ export function buildChiangCommander(
     new Set<THREE.Object3D>([
       capePivot,
       pistolGroup,
+      deagleGroup,
+      benelliM4Group,
       ak47Group,
       sovietAk47Group,
       huochongGroup,
@@ -3686,6 +4930,18 @@ export function buildChiangCommander(
     pistolMuzzleFlash,
     c96Bolt,
     c96EjectAnchor,
+    deagleGroup,
+    deagleMuzzleAnchor,
+    deagleMuzzleFlash,
+    deagleSlide,
+    deagleMag,
+    deagleEjectAnchor,
+    benelliM4Group,
+    benelliM4MuzzleAnchor,
+    benelliM4MuzzleFlash,
+    benelliM4Bolt,
+    benelliM4ReloadShell,
+    benelliM4EjectAnchor,
     ak47Group,
     ak47MuzzleAnchor,
     ak47MuzzleFlash,
@@ -4140,6 +5396,64 @@ export function buildChiangFirstPersonViewmodel(
     trackGeo,
   });
 
+  // First-Person Iconic Chrome Desert Eagle Mark XIX (.50 AE) facing -Z
+  const deagleFpGroup = new THREE.Group();
+  deagleFpGroup.visible = false;
+  rightHandRig.add(deagleFpGroup);
+
+  const {
+    slideGroup: deagleFpSlide,
+    magGroup: deagleFpMag,
+    muzzleFlash: deagleFpMuzzleFlash,
+  } = populateDesertEagleAssembly(deagleFpGroup, -1, true, trackGeo, trackMat, fpFlashMat);
+
+  mergeStaticMeshesByMaterial(deagleFpGroup, {
+    skip: new Set<THREE.Object3D>([deagleFpSlide, deagleFpMag, deagleFpMuzzleFlash]),
+    trackGeo,
+  });
+
+  // First-Person Benelli M4 Super 90 (M1014) 12GA Combat Shotgun facing -Z
+  const benelliM4FpGroup = new THREE.Group();
+  benelliM4FpGroup.visible = false;
+  rightHandRig.add(benelliM4FpGroup);
+
+  const {
+    boltGroup: benelliM4FpBolt,
+    reloadShellGroup: benelliM4FpReloadShell,
+    muzzleFlash: benelliM4FpMuzzleFlash,
+  } = populateBenelliM4Assembly(benelliM4FpGroup, -1, true, trackGeo, trackMat, fpFlashMat);
+
+  const benelliM4LeftSupport = new THREE.Group();
+  benelliM4FpGroup.add(benelliM4LeftSupport);
+  const bm4LSleeve = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.042, 0.05, 0.32, 8)),
+    tunicMat,
+  );
+  bm4LSleeve.position.set(-0.145, -0.105, -0.165);
+  bm4LSleeve.rotation.set(Math.PI * 0.44, 0, -0.58);
+  benelliM4LeftSupport.add(bm4LSleeve);
+  const bm4LCuff = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.044, 0.044, 0.022, 8)),
+    goldMat,
+  );
+  bm4LCuff.position.set(-0.075, -0.058, -0.252);
+  bm4LCuff.rotation.set(Math.PI * 0.44, 0, -0.58);
+  benelliM4LeftSupport.add(bm4LCuff);
+  const bm4LGlove = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.043, 8, 8)), gloveMat);
+  bm4LGlove.position.set(-0.022, -0.014, -0.295);
+  benelliM4LeftSupport.add(bm4LGlove);
+
+  mergeStaticMeshesByMaterial(benelliM4LeftSupport, { trackGeo });
+  mergeStaticMeshesByMaterial(benelliM4FpGroup, {
+    skip: new Set<THREE.Object3D>([
+      benelliM4FpBolt,
+      benelliM4FpReloadShell,
+      benelliM4FpMuzzleFlash,
+      benelliM4LeftSupport,
+    ]),
+    trackGeo,
+  });
+
   // First-Person High-Detail WWII Sten Mk II Submachine Gun facing -Z (高細節二戰斯登二型衝鋒槍第一人稱模型)
   const stenFpTubeMat = trackMat(
     new THREE.MeshPhongMaterial({
@@ -4546,12 +5860,20 @@ export function buildChiangFirstPersonViewmodel(
   g18FpStipple.rotation.x = 0.35;
   glock18FpGroup.add(g18FpStipple);
 
+  // Seamless polymer dust-cover extension matching the shortened Glock 18 slide tip
+  const g18FpDustExt = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.0312, 0.0235, 0.036)),
+    glockFpPolymerMat,
+  );
+  g18FpDustExt.position.set(0, 0.0172, -0.2);
+  glock18FpGroup.add(g18FpDustExt);
+
   // Authentic Gen-3 Glock Universal Accessory Rail single cross-slot & side rail grooves
   const g18FpRailSlot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0322, 0.0046, 0.0095)), fpBreechMat);
-  g18FpRailSlot.position.set(0, 0.006, -0.154);
+  g18FpRailSlot.position.set(0, 0.007, -0.192);
   glock18FpGroup.add(g18FpRailSlot);
-  const g18FpRailGroove = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0322, 0.0038, 0.052)), fpBreechMat);
-  g18FpRailGroove.position.set(0, 0.011, -0.152);
+  const g18FpRailGroove = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0322, 0.0038, 0.056)), fpBreechMat);
+  g18FpRailGroove.position.set(0, 0.012, -0.18);
   glock18FpGroup.add(g18FpRailGroove);
 
   // Authentic Flush-Fit 17-Round Glock OEM Magazine Floorplate + Bottom Takedown Dimple (clean real-world proportion!)
@@ -4593,16 +5915,16 @@ export function buildChiangFirstPersonViewmodel(
   glock18FpGroup.add(g18FpMagCatch);
 
   // 2. Cold-Hammer-Forged Steel Barrel, Flush Square Locking Chamber Hood & Captive Dual Recoil Guide Rod
-  const g18FpBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.208, 14));
+  const g18FpBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.228, 14));
   g18FpBarrelGeo.rotateX(Math.PI / 2);
   const g18FpBarrel = new THREE.Mesh(g18FpBarrelGeo, glockFpBarrelMat);
-  g18FpBarrel.position.set(0, 0.043, -0.092);
+  g18FpBarrel.position.set(0, 0.043, -0.102);
   glock18FpGroup.add(g18FpBarrel);
 
   // Twin V-angled Glock 18C compensator barrel gas ports visible right through the top slide window!
   for (const vx of [-0.004, 0.004]) {
     const bVent = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0034, 0.0028, 0.014)), fpBreechMat);
-    bVent.position.set(vx, 0.0518, -0.154);
+    bVent.position.set(vx, 0.0518, -0.178);
     bVent.rotation.z = vx > 0 ? -0.45 : 0.45;
     glock18FpGroup.add(bVent);
   }
@@ -4612,10 +5934,10 @@ export function buildChiangFirstPersonViewmodel(
   g18FpChamber.position.set(0.0022, 0.0468, -0.082);
   glock18FpGroup.add(g18FpChamber);
 
-  const g18FpGuideRodGeo = trackGeo(new THREE.CylinderGeometry(0.0048, 0.0048, 0.138, 10));
+  const g18FpGuideRodGeo = trackGeo(new THREE.CylinderGeometry(0.0048, 0.0048, 0.158, 10));
   g18FpGuideRodGeo.rotateX(Math.PI / 2);
   const g18FpGuideRod = new THREE.Mesh(g18FpGuideRodGeo, glockFpBarrelMat);
-  g18FpGuideRod.position.set(0, 0.031, -0.125);
+  g18FpGuideRod.position.set(0, 0.031, -0.135);
   glock18FpGroup.add(g18FpGuideRod);
 
   // 3. Slim Authentic Extruded Beveled nDLC Tenifer Glock 18C Reciprocating Slide (True Open Right-Side Ejection Port!)
@@ -4623,19 +5945,19 @@ export function buildChiangFirstPersonViewmodel(
   glock18FpSlide.position.set(0, 0.044, -0.082);
   glock18FpGroup.add(glock18FpSlide);
 
-  // Rear slide section (+0.024..+0.102) + Front slide section (-0.116..-0.024) + Left bridge wall across open port
+  // Rear slide section (+0.024..+0.133, flush with frame rear) + Front slide section (-0.136..-0.024)
   const g18FpSlideRear = new THREE.Mesh(
-    createRealGlockSlideSectionGeo(0.0298, 0.026, 0.078, 0.0042, trackGeo),
+    createRealGlockSlideSectionGeo(0.0298, 0.026, 0.109, 0.0042, trackGeo),
     glockFpSlideMat,
   );
-  g18FpSlideRear.position.set(0, 0, 0.063);
+  g18FpSlideRear.position.set(0, 0, 0.0785);
   glock18FpSlide.add(g18FpSlideRear);
 
   const g18FpSlideFront = new THREE.Mesh(
-    createRealGlockSlideSectionGeo(0.0298, 0.026, 0.092, 0.0042, trackGeo),
+    createRealGlockSlideSectionGeo(0.0298, 0.026, 0.112, 0.0042, trackGeo),
     glockFpSlideMat,
   );
-  g18FpSlideFront.position.set(0, 0, -0.07);
+  g18FpSlideFront.position.set(0, 0, -0.08);
   glock18FpSlide.add(g18FpSlideFront);
 
   // Left continuous bridge wall + lower right sill framing the true open ejection port cutout!
@@ -4647,24 +5969,24 @@ export function buildChiangFirstPersonViewmodel(
   g18FpSlideRightSill.position.set(0, -0.0094, 0.0);
   glock18FpSlide.add(g18FpSlideRightSill);
 
-  // Authentic laser-engraved "GLOCK 18C AUSTRIA 9×19" marking flush on the left slide flank (-X)
-  const g18FpLeftMark = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.122, 0.02)), glockFpEngraveMat);
+  // Authentic laser-engraved "GLOCK 18C AUSTRIA 9×19" marking flush on the left slide flank (-X, clear of ejection port seam)
+  const g18FpLeftMark = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.094, 0.019)), glockFpEngraveMat);
   g18FpLeftMark.rotation.y = -Math.PI / 2;
-  g18FpLeftMark.position.set(-0.0155, 0.0, -0.018);
+  g18FpLeftMark.position.set(-0.0155, 0.0, -0.078);
   glock18FpSlide.add(g18FpLeftMark);
 
-  // Removable Polymer Rear Slide Cover Plate (滑套尾蓋 — directly facing the shooter!)
+  // Removable Polymer Rear Slide Cover Plate (滑套尾蓋 — flush with frame rear, directly facing shooter!)
   const g18FpBackplate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0215, 0.0215, 0.0026)), glockFpStippleMat);
-  g18FpBackplate.position.set(0, -0.0005, 0.1025);
+  g18FpBackplate.position.set(0, -0.0005, 0.1335);
   glock18FpSlide.add(g18FpBackplate);
   const g18FpBackplateInner = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.014, 0.0028)), glockFpPolymerMat);
-  g18FpBackplateInner.position.set(0, -0.0005, 0.1028);
+  g18FpBackplateInner.position.set(0, -0.0005, 0.1338);
   glock18FpSlide.add(g18FpBackplateInner);
 
   // Recessed dark muzzle bore & recoil-spring nose cutout on front slide face
   const g18FpMuzzleBore = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.006, 12)), fpBreechMat);
   g18FpMuzzleBore.rotation.y = Math.PI;
-  g18FpMuzzleBore.position.set(0, 0.0005, -0.1165);
+  g18FpMuzzleBore.position.set(0, 0.0005, -0.1365);
   glock18FpSlide.add(g18FpMuzzleBore);
 
   // Machined external steel extractor claw & loaded chamber indicator (+X right flank behind ejection port)
@@ -4676,61 +5998,61 @@ export function buildChiangFirstPersonViewmodel(
   const g18FpSerrationGeo = trackGeo(new THREE.BoxGeometry(0.031, 0.021, 0.0028));
   for (let sr = 0; sr < 6; sr++) {
     const rib = new THREE.Mesh(g18FpSerrationGeo, fpBreechMat);
-    rib.position.set(0, -0.001, 0.048 + sr * 0.0076);
+    rib.position.set(0, -0.001, 0.072 + sr * 0.0078);
     glock18FpSlide.add(rib);
   }
 
   // Authentic compact Glock 18C left-rear rotary full-auto selector drum & stepped downward lever (-X)
   const g18FpSelector = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.0072, 0.0072, 0.0068, 12)), glockFpBarrelMat);
   g18FpSelector.rotation.z = Math.PI / 2;
-  g18FpSelector.position.set(-0.0162, 0.001, 0.082);
+  g18FpSelector.position.set(-0.0162, 0.001, 0.113);
   glock18FpSlide.add(g18FpSelector);
   const g18FpSelectorPin = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.0024, 0.0024, 0.0086, 8)), fpBoltSteelMat);
   g18FpSelectorPin.rotation.z = Math.PI / 2;
-  g18FpSelectorPin.position.set(-0.0162, 0.001, 0.082);
+  g18FpSelectorPin.position.set(-0.0162, 0.001, 0.113);
   glock18FpSlide.add(g18FpSelectorPin);
   const g18FpSelectorPaddle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0044, 0.0068, 0.019)), glockFpSlideMat);
-  g18FpSelectorPaddle.position.set(-0.0178, -0.003, 0.089);
+  g18FpSelectorPaddle.position.set(-0.0178, -0.003, 0.12);
   g18FpSelectorPaddle.rotation.x = -0.26;
   glock18FpSlide.add(g18FpSelectorPaddle);
 
   // Authentic Glock 18C top slide compensator cutout window (revealing twin V-angled barrel ports below!)
-  const g18FpCompVent = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0155, 0.004, 0.034)), fpBreechMat);
-  g18FpCompVent.position.set(0, 0.0128, -0.072);
+  const g18FpCompVent = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0155, 0.004, 0.03)), fpBreechMat);
+  g18FpCompVent.position.set(0, 0.0128, -0.096);
   glock18FpSlide.add(g18FpCompVent);
 
   // Authentic Glock Factory Contrast Iron Sights: Crisp White "U"-Bucket Rear + Centered White-Dot Front (aligned at Y = +0.0685!)
   const g18FpRearBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.022, 0.0036, 0.0105)), glockFpPolymerMat);
-  g18FpRearBase.position.set(0, 0.0155, 0.09);
+  g18FpRearBase.position.set(0, 0.0155, 0.121);
   glock18FpSlide.add(g18FpRearBase);
   const g18FpRearSightL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0074, 0.0095, 0.01)), glockFpPolymerMat);
-  g18FpRearSightL.position.set(-0.0075, 0.021, 0.09);
+  g18FpRearSightL.position.set(-0.0075, 0.021, 0.121);
   glock18FpSlide.add(g18FpRearSightL);
   const g18FpRearSightR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0074, 0.0095, 0.01)), glockFpPolymerMat);
-  g18FpRearSightR.position.set(0.0075, 0.021, 0.09);
+  g18FpRearSightR.position.set(0.0075, 0.021, 0.121);
   glock18FpSlide.add(g18FpRearSightR);
   // Iconic Glock white U-frame outline facing shooter (+Z face of rear sight)
   const g18FpRearUL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0019, 0.0074, 0.0016)), glockFpSightWhiteMat);
-  g18FpRearUL.position.set(-0.0054, 0.0212, 0.0954);
+  g18FpRearUL.position.set(-0.0054, 0.0212, 0.1264);
   glock18FpSlide.add(g18FpRearUL);
   const g18FpRearUR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0019, 0.0074, 0.0016)), glockFpSightWhiteMat);
-  g18FpRearUR.position.set(0.0054, 0.0212, 0.0954);
+  g18FpRearUR.position.set(0.0054, 0.0212, 0.1264);
   glock18FpSlide.add(g18FpRearUR);
   const g18FpRearUBot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0126, 0.0019, 0.0016)), glockFpSightWhiteMat);
-  g18FpRearUBot.position.set(0, 0.0182, 0.0954);
+  g18FpRearUBot.position.set(0, 0.0182, 0.1264);
   glock18FpSlide.add(g18FpRearUBot);
 
   const g18FpFrontSight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0046, 0.0102, 0.0095)), glockFpPolymerMat);
-  g18FpFrontSight.position.set(0, 0.0202, -0.102);
+  g18FpFrontSight.position.set(0, 0.0202, -0.122);
   glock18FpSlide.add(g18FpFrontSight);
   const g18FpFrontDot = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.002, 10)), glockFpSightWhiteMat);
-  g18FpFrontDot.position.set(0, 0.0214, -0.097);
+  g18FpFrontDot.position.set(0, 0.0214, -0.117);
   glock18FpSlide.add(g18FpFrontDot);
 
   const g18FpFlashGeo = trackGeo(new THREE.ConeGeometry(0.088, 0.24, 7));
   g18FpFlashGeo.rotateX(-Math.PI / 2);
   const glock18FpMuzzleFlash = new THREE.Mesh(g18FpFlashGeo, fpFlashMat);
-  glock18FpMuzzleFlash.position.set(0, 0.044, -0.32);
+  glock18FpMuzzleFlash.position.set(0, 0.044, -0.34);
   glock18FpMuzzleFlash.visible = false;
   glock18FpGroup.add(glock18FpMuzzleFlash);
 
@@ -4820,7 +6142,7 @@ export function buildChiangFirstPersonViewmodel(
   ppshFpGroup.add(ppshFpReceiver);
 
   const ppshFpTopCoverGeo = trackGeo(new THREE.CylinderGeometry(0.0195, 0.0195, 0.22, 14, 1, false, -Math.PI * 0.5, Math.PI));
-  ppshFpTopCoverGeo.rotateX(Math.PI / 2);
+  ppshFpTopCoverGeo.rotateX(-Math.PI / 2);
   const ppshFpTopCover = new THREE.Mesh(ppshFpTopCoverGeo, ppshFpSteelMat);
   ppshFpTopCover.position.set(0, 0.044, -0.095);
   ppshFpGroup.add(ppshFpTopCover);
@@ -5037,6 +6359,8 @@ export function buildChiangFirstPersonViewmodel(
   mergeStaticMeshesByMaterial(rightHandRig, {
     skip: new Set<THREE.Object3D>([
       c96FpGroup,
+      deagleFpGroup,
+      benelliM4FpGroup,
       ak47FpGroup,
       sovietAk47FpGroup,
       huochongFpGroup,
@@ -5188,6 +6512,8 @@ export function buildChiangFirstPersonViewmodel(
       return;
     }
 
+    const isDeagle = weapon === 'deagle';
+    const isBenelliM4 = weapon === 'benelli_m4';
     const isAk = weapon === 'ak47';
     const isSovietAk = weapon === 'soviet_ak47';
     const isHuochong = weapon === 'huochong';
@@ -5196,8 +6522,10 @@ export function buildChiangFirstPersonViewmodel(
     const isPpsh = weapon === 'ppsh';
     const isMp40 = weapon === 'mp40';
     const isType73 = weapon === 'type73';
-    const isTwoHanded = isAk || isSovietAk || isHuochong || isSten || isPpsh || isMp40 || isType73;
+    const isTwoHanded = isBenelliM4 || isAk || isSovietAk || isHuochong || isSten || isPpsh || isMp40 || isType73;
     c96FpGroup.visible = weapon === 'c96';
+    deagleFpGroup.visible = isDeagle;
+    benelliM4FpGroup.visible = isBenelliM4;
     ak47FpGroup.visible = isAk;
     sovietAk47FpGroup.visible = isSovietAk;
     huochongFpGroup.visible = isHuochong;
@@ -5246,16 +6574,16 @@ export function buildChiangFirstPersonViewmodel(
       // Crisp per-shot kinetic recoil impulse (COD-grade rearward punch, muzzle flip & roll torque)
       const shotSign = shotSeq % 2 === 0 ? 1 : -1;
       const sideNoise = Math.sin(shotSeq * 3.71) * 0.55 + shotSign * 0.45;
-      const zPunch = (isType73 ? 0.056 : isSovietAk ? 0.054 : isAk ? 0.048 : isSten ? 0.042 : isMp40 ? 0.038 : isPpsh ? 0.028 : isGlock ? 0.036 : 0.052) * recoilScale;
-      const pPunch = (isType73 ? 0.132 : isSovietAk ? 0.136 : isAk ? 0.118 : isSten ? 0.095 : isMp40 ? 0.088 : isPpsh ? 0.072 : isGlock ? 0.145 : 0.205) * recoilScale;
+      const zPunch = (isBenelliM4 ? 0.088 : isDeagle ? 0.068 : isType73 ? 0.056 : isSovietAk ? 0.054 : isAk ? 0.048 : isSten ? 0.042 : isMp40 ? 0.038 : isPpsh ? 0.028 : isGlock ? 0.036 : 0.052) * recoilScale;
+      const pPunch = (isBenelliM4 ? 0.245 : isDeagle ? 0.255 : isType73 ? 0.132 : isSovietAk ? 0.136 : isAk ? 0.118 : isSten ? 0.095 : isMp40 ? 0.088 : isPpsh ? 0.072 : isGlock ? 0.145 : 0.205) * recoilScale;
       kickZ = Math.min(0.11, kickZ + zPunch * 0.58);
       kickZVel = Math.min(1.6, kickZVel + zPunch * 11.5);
       kickPitch = Math.min(0.32, kickPitch + pPunch * 0.52);
       kickPitchVel = Math.min(3.4, kickPitchVel + pPunch * 11.0);
       kickY = THREE.MathUtils.clamp(
-        kickY + (isType73 ? 0.016 : isSovietAk ? 0.017 : isAk ? 0.014 : isGlock ? 0.015 : isMp40 ? 0.011 : isPpsh ? 0.0095 : 0.012) * recoilScale,
+        kickY + (isBenelliM4 ? 0.026 : isDeagle ? 0.024 : isType73 ? 0.016 : isSovietAk ? 0.017 : isAk ? 0.014 : isGlock ? 0.015 : isMp40 ? 0.011 : isPpsh ? 0.0095 : 0.012) * recoilScale,
         0,
-        0.038,
+        0.044,
       );
       kickX = THREE.MathUtils.clamp(
         kickX + sideNoise * (isType73 ? 0.0072 : isSovietAk ? 0.0078 : isAk ? 0.0068 : isGlock ? 0.0075 : isMp40 ? 0.0052 : isPpsh ? 0.0048 : 0.0055) * recoilScale,
@@ -5277,7 +6605,19 @@ export function buildChiangFirstPersonViewmodel(
         const j1 = Math.sin(seed * 5.3);
         const j2 = Math.cos(seed * 7.1);
 
-        if (isSovietAk) {
+        if (isBenelliM4) {
+          _portLocalPos.set(0.036, 0.036, -0.092);
+          sh.mesh.scale.set(1.55, 1.55, 1.75);
+          sh.vx = 1.95 + j1 * 0.3;
+          sh.vy = 1.15 + j2 * 0.25;
+          sh.vz = 0.15 + j1 * 0.15;
+        } else if (isDeagle) {
+          _portLocalPos.set(0.03, 0.058, -0.046);
+          sh.mesh.scale.set(1.25, 1.25, 1.18);
+          sh.vx = 1.65 + j1 * 0.3;
+          sh.vy = 1.48 + j2 * 0.25;
+          sh.vz = 0.28 + j1 * 0.15;
+        } else if (isSovietAk) {
           _portLocalPos.set(0.03, 0.044, -0.088);
           sh.mesh.scale.set(0.95, 0.95, 1.42);
           sh.vx = 1.82 + j1 * 0.28;
@@ -5410,13 +6750,13 @@ export function buildChiangFirstPersonViewmodel(
       lHandZ = 0.12 * reachMag + 0.16 * reachRack - 0.075 * rackPhase;
     }
 
-    const hipX = isType73 ? 0.225 : isSten ? 0.22 : isSovietAk ? 0.205 : isAk ? 0.205 : isMp40 ? 0.21 : isPpsh ? 0.21 : isGlock ? 0.23 : 0.24;
-    const hipY = isType73 ? -0.235 : isSten ? -0.21 : isSovietAk ? -0.215 : isAk ? -0.215 : isMp40 ? -0.21 : isPpsh ? -0.215 : isGlock ? -0.215 : -0.23;
-    const hipZ = isType73 ? -0.35 : isSten ? -0.37 : isSovietAk ? -0.355 : isAk ? -0.36 : isMp40 ? -0.365 : isPpsh ? -0.35 : isGlock ? -0.41 : -0.44;
+    const hipX = isType73 ? 0.225 : isBenelliM4 ? 0.215 : isSten ? 0.22 : isSovietAk ? 0.205 : isAk ? 0.205 : isMp40 ? 0.21 : isPpsh ? 0.21 : isDeagle ? 0.225 : isGlock ? 0.23 : 0.24;
+    const hipY = isType73 ? -0.235 : isBenelliM4 ? -0.225 : isSten ? -0.21 : isSovietAk ? -0.215 : isAk ? -0.215 : isMp40 ? -0.21 : isPpsh ? -0.215 : isDeagle ? -0.22 : isGlock ? -0.215 : -0.23;
+    const hipZ = isType73 ? -0.35 : isBenelliM4 ? -0.36 : isSten ? -0.37 : isSovietAk ? -0.355 : isAk ? -0.36 : isMp40 ? -0.365 : isPpsh ? -0.35 : isDeagle ? -0.39 : isGlock ? -0.41 : -0.44;
     // Left-offset sights on ZB-26/Type 73 align cleanly past the signature top curved magazine!
     const adsX = isType73 ? 0.028 : 0.0;
-    const adsY = isType73 ? -0.072 : isSten ? -0.058 : isSovietAk ? -0.07 : isAk ? -0.08 : isMp40 ? -0.064 : isPpsh ? -0.068 : isGlock ? -0.066 : -0.078;
-    const adsZ = isType73 ? -0.27 : isSten ? -0.26 : isSovietAk ? -0.255 : isAk ? -0.25 : isMp40 ? -0.26 : isPpsh ? -0.245 : isGlock ? -0.3 : -0.33;
+    const adsY = isType73 ? -0.072 : isBenelliM4 ? -0.073 : isSten ? -0.058 : isSovietAk ? -0.07 : isAk ? -0.08 : isMp40 ? -0.064 : isPpsh ? -0.068 : isDeagle ? -0.074 : isGlock ? -0.066 : -0.078;
+    const adsZ = isType73 ? -0.27 : isBenelliM4 ? -0.265 : isSten ? -0.26 : isSovietAk ? -0.255 : isAk ? -0.25 : isMp40 ? -0.26 : isPpsh ? -0.245 : isDeagle ? -0.285 : isGlock ? -0.3 : -0.33;
 
     const sprintCarryAmt = sprintAmt * (1 - aimAmt);
     const baseX = THREE.MathUtils.lerp(hipX, adsX, aimAmt);
@@ -5445,18 +6785,31 @@ export function buildChiangFirstPersonViewmodel(
       kickRoll + hipCantRoll + tacticalSprintRoll * sprintCarryAmt + relRoll,
     );
 
-    // Apply rock-and-lock reload motion to Soviet AK-47 curved steel banana magazine
+    // Apply rock-and-lock reload motion to Soviet AK-47 magazine, drop/insert to Desert Eagle, and thumb-feed shell to Benelli M4!
     sovietAk47FpMag.position.set(0, -0.01 + (isSovietAk ? magDropY : 0), -0.152 + (isSovietAk ? magSlideZ : 0));
     sovietAk47FpMag.rotation.set(isSovietAk ? magRockX : 0, 0, 0);
+    deagleFpMag.position.set(0, -0.098 + (isDeagle ? magDropY * 0.92 : 0), 0.03 + (isDeagle ? magDropY * -0.22 : 0));
+    if (isBenelliM4 && reloading && rp > 0.12 && rp < 0.72) {
+      // Rhythmic double-shell thumb-feed loading pulse under the Benelli M4 breech!
+      const feedCycle = ((rp - 0.12) / 0.3) % 1;
+      const lift = Math.sin(feedCycle * Math.PI);
+      benelliM4FpReloadShell.visible = true;
+      benelliM4FpReloadShell.position.set(0, -0.088 + lift * 0.072, -0.065 - lift * 0.055);
+      benelliM4FpReloadShell.rotation.x = 0.25 * (1 - lift);
+    } else {
+      benelliM4FpReloadShell.visible = false;
+    }
 
     // Spring-return mechanical bolt / slide cycle (combines firing blowback AND reload bolt rack!)
     if (boltHoldTimer > 0) {
       boltHoldTimer = Math.max(0, boltHoldTimer - dt);
     } else if (boltTravel > 0) {
-      boltTravel = Math.max(0, boltTravel - dt * (isPpsh ? 48 : isGlock ? 32 : isSten ? 24 : isMp40 ? 22 : isType73 ? 19 : isSovietAk ? 18 : isAk ? 21 : 17));
+      boltTravel = Math.max(0, boltTravel - dt * (isPpsh ? 48 : isGlock ? 32 : isSten ? 24 : isMp40 ? 22 : isType73 ? 19 : isSovietAk ? 18 : isAk ? 21 : isBenelliM4 ? 16 : isDeagle ? 15 : 17));
     }
     const effBolt = Math.max(boltTravel, relBolt);
     c96FpBolt.position.z = -0.052 + (weapon === 'c96' ? effBolt * 0.072 : 0);
+    deagleFpSlide.position.z = -0.012 + (isDeagle ? effBolt * 0.072 : 0);
+    benelliM4FpBolt.position.z = -0.098 + (isBenelliM4 ? effBolt * 0.084 : 0);
     akFpBolt.position.z = -0.11 + (isAk ? effBolt * 0.088 : 0);
     sovietAk47FpBolt.position.z = -0.095 + (isSovietAk ? effBolt * 0.094 : 0);
     stenFpBolt.position.z = -0.045 + (isSten ? effBolt * 0.078 : 0);
@@ -5485,6 +6838,8 @@ export function buildChiangFirstPersonViewmodel(
     }
 
     fpMuzzleFlash.visible = weapon === 'c96' && firing;
+    deagleFpMuzzleFlash.visible = isDeagle && firing;
+    benelliM4FpMuzzleFlash.visible = isBenelliM4 && firing;
     ak47FpMuzzleFlash.visible = isAk && firing;
     sovietAk47FpMuzzleFlash.visible = isSovietAk && firing;
     huochongFpMuzzleFlash.visible = isHuochong && firing;
@@ -5495,32 +6850,38 @@ export function buildChiangFirstPersonViewmodel(
     type73FpMuzzleFlash.visible = isType73 && firing;
     if (firing) {
       const fScale =
-        ((isHuochong ? 1.48 : isType73 ? 1.05 : isSovietAk ? 1.02 : isAk ? 0.92 : isPpsh ? 0.88 : isMp40 ? 0.86 : isSten ? 0.84 : isGlock ? 0.8 : 0.82) +
+        ((isHuochong ? 1.48 : isBenelliM4 ? 1.44 : isDeagle ? 1.32 : isType73 ? 1.05 : isSovietAk ? 1.02 : isAk ? 0.92 : isPpsh ? 0.88 : isMp40 ? 0.86 : isSten ? 0.84 : isGlock ? 0.8 : 0.82) +
           Math.sin(elapsedSec * 90) * 0.25) *
         (1 - aimAmt * 0.35);
       const activeFlash = isHuochong
         ? huochongFpMuzzleFlash
-        : isType73
-          ? type73FpMuzzleFlash
-          : isSovietAk
-            ? sovietAk47FpMuzzleFlash
-            : isAk
-              ? ak47FpMuzzleFlash
-              : isPpsh
-                ? ppshFpMuzzleFlash
-                : isMp40
-                  ? mp40FpMuzzleFlash
-                  : isSten
-                    ? stenFpMuzzleFlash
-                    : isGlock
-                      ? glock18FpMuzzleFlash
-                      : fpMuzzleFlash;
+        : isBenelliM4
+          ? benelliM4FpMuzzleFlash
+        : isDeagle
+          ? deagleFpMuzzleFlash
+          : isType73
+            ? type73FpMuzzleFlash
+            : isSovietAk
+              ? sovietAk47FpMuzzleFlash
+              : isAk
+                ? ak47FpMuzzleFlash
+                : isPpsh
+                  ? ppshFpMuzzleFlash
+                  : isMp40
+                    ? mp40FpMuzzleFlash
+                    : isSten
+                      ? stenFpMuzzleFlash
+                      : isGlock
+                        ? glock18FpMuzzleFlash
+                        : fpMuzzleFlash;
       activeFlash.scale.setScalar(fScale);
-      activeFlash.rotation.z = elapsedSec * (isGlock ? 56 : isPpsh ? 50 : isSten ? 44 : isMp40 ? 40 : isType73 ? 38 : isSovietAk ? 34 : isAk ? 36 : 28);
+      activeFlash.rotation.z = elapsedSec * (isGlock ? 56 : isPpsh ? 50 : isSten ? 44 : isMp40 ? 40 : isType73 ? 38 : isSovietAk ? 34 : isAk ? 36 : isBenelliM4 ? 32 : isDeagle ? 30 : 28);
     }
 
     // Keep left support hand on fore-grip / mag housing and animate it during reload!
     const showSaber = !isTwoHanded || rallyAmt > 0.06;
+    benelliM4LeftSupport.visible = isBenelliM4 && rallyAmt <= 0.06;
+    benelliM4LeftSupport.position.set(lHandX, lHandY, lHandZ);
     ak47LeftSupport.visible = isAk && rallyAmt <= 0.06;
     ak47LeftSupport.position.set(lHandX, lHandY, lHandZ);
     sovietAk47LeftSupport.visible = isSovietAk && rallyAmt <= 0.06;

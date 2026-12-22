@@ -31,7 +31,7 @@ export interface EnemyAirNavyHandle {
   getActivePlaneCount: () => number;
   getShipInfos: () => EnemyShipInfo[];
   getAirbornePlanes: () => EnemyPlaneTarget[];
-  damagePlane: (idx: number, dmg: number) => boolean;
+  damagePlane: (idx: number, dmg: number, ignoreSpawnGrace?: boolean) => boolean;
   damageShip: (idx: number, dmg: number) => boolean;
   findNearestAliveShip: (fromX: number, fromZ: number) => { idx: number; x: number; z: number; dist: number } | null;
   damageShipsInRadius: (impactX: number, impactZ: number, radius: number, dmg: number) => number;
@@ -210,6 +210,7 @@ interface EnemyWarplane {
   crashing: boolean;
   crashVy: number;
   respawnTimer: number;
+  spawnGrace: number;
   airGunCooldown: number;
   airBurstLeft: number;
 }
@@ -866,7 +867,7 @@ export function buildEnemyAirNavySystem(
     const built = buildEnemyAircraft(ps.isBomber, ps.nation);
     built.root.position.set(0, ps.cruiseAlt, 64);
     group.add(built.root);
-    const maxPlaneHp = ps.isBomber ? 260 : 165;
+    const maxPlaneHp = ps.isBomber ? 560 : 360;
     planes.push({
       root: built.root,
       airframe: built.airframe,
@@ -893,6 +894,7 @@ export function buildEnemyAirNavySystem(
       crashing: false,
       crashVy: 0,
       respawnTimer: 0,
+      spawnGrace: 3.5,
       airGunCooldown: 0.5 + p * 0.2,
       airBurstLeft: 0,
     });
@@ -999,9 +1001,9 @@ export function buildEnemyAirNavySystem(
   const _lookVec = new THREE.Vector3();
   const planeTargetScratch: EnemyPlaneTarget[] = [];
 
-  const damagePlane = (idx: number, dmg: number): boolean => {
+  const damagePlane = (idx: number, dmg: number, ignoreSpawnGrace = false): boolean => {
     const pl = planes[idx];
-    if (!pl || !pl.alive || pl.crashing) return false;
+    if (!pl || !pl.alive || pl.crashing || (!ignoreSpawnGrace && pl.spawnGrace > 0)) return false;
     pl.hp = Math.max(0, pl.hp - dmg);
     if (pl.hp <= 0) {
       pl.alive = false;
@@ -1259,10 +1261,14 @@ export function buildEnemyAirNavySystem(
           pl.pitch = 0;
           pl.damageSmoke.visible = false;
           pl.root.visible = true;
+          pl.spawnGrace = 3.5;
         }
         continue;
       }
 
+      if (pl.spawnGrace > 0) {
+        pl.spawnGrace = Math.max(0, pl.spawnGrace - dt);
+      }
       pl.root.visible = true;
       const propSpin = dt * 42;
       pl.propLeft.rotation.z += propSpin;

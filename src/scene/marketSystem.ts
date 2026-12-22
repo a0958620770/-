@@ -4,7 +4,7 @@ import { buildSiteWorkLantern, CraftsmanRig, createCraftsman } from './construct
 import { SiheyuanMaterials } from './materials';
 import { mergeStaticMeshesByMaterial, optimizeCraftsmanRig } from './meshOptimizer';
 
-export type MarketEnemyKind = 'raider' | 'guard' | 'ija' | 'tank' | 'plane' | 'ship';
+export type MarketEnemyKind = 'raider' | 'guard' | 'lmg' | 'artcrew' | 'ija' | 'tank' | 'plane' | 'ship';
 
 export interface MarketEnemyQuery {
   kind: MarketEnemyKind;

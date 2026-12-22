@@ -1027,7 +1027,138 @@ export class SiheyuanAudioEngine {
     bolt.stop(boltT + 0.019);
   }
 
-  /** Thunderous Ming bronze black-powder 火銃 (huochong) hand-cannon blast for Chiang Kai-shek */
+  /**
+   * Benelli M4 Super 90 (M1014) 12-gauge tactical combat shotgun blast:
+   * 1) Wide violent broadband buckshot boom & crack
+   * 2) Deep chest-thumping low-end percussion punch
+   * 3) Crisp semi-auto ARGO chrome bolt cycle clack
+   */
+  public playBenelliM4Shot(): void {
+    if (!this.state.enabled || !this.ctx || !this.sfxDryBus || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume();
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const jitter = 0.94 + Math.random() * 0.1;
+
+    // 1. Massive wide-spectrum 12-gauge blast noise
+    const blast = this.ctx.createBufferSource();
+    blast.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(3400 * jitter, now);
+    lp.frequency.exponentialRampToValueAtTime(220 * jitter, now + 0.34);
+    const blastGain = this.ctx.createGain();
+    blastGain.gain.setValueAtTime(0.001, now);
+    blastGain.gain.linearRampToValueAtTime(1.85, now + 0.0025);
+    blastGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    blast.connect(lp);
+    lp.connect(blastGain);
+    this.connectChiangSfx(blastGain, 0.08, 0.56);
+    blast.start(now, Math.random() * 1.4, 0.4);
+
+    // 2. Deep chest-punching shotgun sub-thump
+    const thump = this.ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(145 * jitter, now);
+    thump.frequency.exponentialRampToValueAtTime(28 * jitter, now + 0.22);
+    const thumpGain = this.ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.001, now);
+    thumpGain.gain.linearRampToValueAtTime(1.45, now + 0.003);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    thump.connect(thumpGain);
+    this.connectChiangSfx(thumpGain, 0.05, 0.38);
+    thump.start(now);
+    thump.stop(now + 0.29);
+
+    // 3. Sharp ARGO semi-auto chrome bolt rack clack
+    const boltAt = now + 0.055;
+    const bolt = this.ctx.createOscillator();
+    bolt.type = 'square';
+    bolt.frequency.setValueAtTime(1480 * jitter, boltAt);
+    bolt.frequency.exponentialRampToValueAtTime(420, boltAt + 0.032);
+    const bBp = this.ctx.createBiquadFilter();
+    bBp.type = 'bandpass';
+    bBp.frequency.value = 1850;
+    bBp.Q.value = 2.0;
+    const bGain = this.ctx.createGain();
+    bGain.gain.setValueAtTime(0.001, boltAt);
+    bGain.gain.linearRampToValueAtTime(0.32, boltAt + 0.002);
+    bGain.gain.exponentialRampToValueAtTime(0.001, boltAt + 0.04);
+    bolt.connect(bBp);
+    bBp.connect(bGain);
+    this.connectChiangSfx(bGain, 0.02, 0.16);
+    bolt.start(boltAt);
+    bolt.stop(boltAt + 0.045);
+  }
+
+  /**
+   * Iconic Desert Eagle Mark XIX (.50 AE) hand-cannon blast:
+   * 1) Violent supersonic crack & heavy muzzle blast
+   * 2) Deep chest-rattling .50 cal cannon boom
+   * 3) Crisp heavy chrome slide slam clack
+   */
+  public playDeagleShot(): void {
+    if (!this.state.enabled || !this.ctx || !this.sfxDryBus || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume();
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // 1. Huge supersonic muzzle crack
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2200 * jitter, now);
+    bp.frequency.exponentialRampToValueAtTime(280 * jitter, now + 0.22);
+    bp.Q.value = 0.65;
+    const crackGain = this.ctx.createGain();
+    crackGain.gain.setValueAtTime(0.001, now);
+    crackGain.gain.linearRampToValueAtTime(1.6, now + 0.002);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    crack.connect(bp);
+    bp.connect(crackGain);
+    this.connectChiangSfx(crackGain, 0.06, 0.5);
+    crack.start(now, Math.random() * 1.4, 0.3);
+
+    // 2. Massive .50 AE sub-bass hand-cannon boom
+    const boom = this.ctx.createOscillator();
+    boom.type = 'sawtooth';
+    boom.frequency.setValueAtTime(185 * jitter, now);
+    boom.frequency.exponentialRampToValueAtTime(34 * jitter, now + 0.16);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(980, now);
+    lp.frequency.exponentialRampToValueAtTime(160, now + 0.18);
+    const boomGain = this.ctx.createGain();
+    boomGain.gain.setValueAtTime(0.001, now);
+    boomGain.gain.linearRampToValueAtTime(1.25, now + 0.002);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    boom.connect(lp);
+    lp.connect(boomGain);
+    this.connectChiangSfx(boomGain, 0.04, 0.36);
+    boom.start(now);
+    boom.stop(now + 0.25);
+
+    // 3. Heavy chrome steel slide blowback snap
+    const slideAt = now + 0.032;
+    const slide = this.ctx.createOscillator();
+    slide.type = 'square';
+    slide.frequency.setValueAtTime(2150 * jitter, slideAt);
+    slide.frequency.exponentialRampToValueAtTime(680 * jitter, slideAt + 0.036);
+    const slideGain = this.ctx.createGain();
+    slideGain.gain.setValueAtTime(0.26, slideAt);
+    slideGain.gain.exponentialRampToValueAtTime(0.001, slideAt + 0.042);
+    slide.connect(slideGain);
+    this.connectChiangSfx(slideGain, 0.01, 0.06);
+    slide.start(slideAt);
+    slide.stop(slideAt + 0.045);
+  }
+
   public playHuochongShot(): void {
     if (!this.state.enabled || !this.ctx || !this.sfxDryBus || !this.noiseBuffer) return;
     if (this.ctx.state !== 'running') {

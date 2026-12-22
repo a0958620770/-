@@ -1,6 +1,7 @@
 import { GameInstance, inject, Service, ViewController, World } from '@hology/core/gameplay';
 import { RenderingView } from '@hology/core/rendering';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { setFlagLowEndProfile } from '../scene/flagAnimation';
 import { optimizeSceneMaterials, optimizeSceneShadows } from '../scene/meshOptimizer';
 import {
@@ -36,6 +37,7 @@ export class SiheyuanHologyGame extends GameInstance {
   combatActor!: BattlefieldCombatActor;
 
   private optimizedMaterialsHandle: { dispose: () => void } | null = null;
+  private envTarget: THREE.WebGLRenderTarget | null = null;
   private unloaded = false;
 
   private get bridge(): BattlefieldBridgeService {
@@ -109,6 +111,16 @@ export class SiheyuanHologyGame extends GameInstance {
 
     setFlagLowEndProfile(isUltraLow || this.bridge.performanceMode);
 
+    // Build a procedural studio environment reflection map so bare metals, chrome firearms,
+    // bronze fittings, gilded statues, armor, and clearcoat flags catch realistic reflections.
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderingView.renderer);
+    pmremGenerator.compileEquirectangularShader();
+    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = isUltraLow ? 0.45 : 0.68;
+    this.envTarget = envTarget;
+    pmremGenerator.dispose();
+
     // Strip all secondary PointLights on HD 4600 / software GL so shaders compile with NUM_POINT_LIGHTS 0
     if (isUltraLow) {
       const lightsToDetach: THREE.Object3D[] = [];
@@ -122,8 +134,14 @@ export class SiheyuanHologyGame extends GameInstance {
       }
     }
 
-    // 4. Optimize materials into fast Lambert/Phong shaders (or 100% Gouraud Lambert on HD 4600), trim small shadow casters, merge static meshes & batch soldiers
-    this.optimizedMaterialsHandle = optimizeSceneMaterials(scene, null, maxAniso, isUltraLow);
+    // 4. Optimize materials while preserving PBR metals, bump/normal relief, Phong speculars,
+    //    and crisp trilinear + anisotropic filtering on capable GPUs.
+    this.optimizedMaterialsHandle = optimizeSceneMaterials(
+      scene,
+      envTarget.texture,
+      maxAniso,
+      isUltraLow || this.bridge.performanceMode,
+    );
     if (!isUltraLow) {
       optimizeSceneShadows(scene, 3.0);
     }
@@ -157,6 +175,11 @@ export class SiheyuanHologyGame extends GameInstance {
     this.unloaded = true;
     this.optimizedMaterialsHandle?.dispose();
     this.optimizedMaterialsHandle = null;
+    if (this.world?.scene && this.envTarget && this.world.scene.environment === this.envTarget.texture) {
+      this.world.scene.environment = null;
+    }
+    this.envTarget?.dispose();
+    this.envTarget = null;
   }
 }
 
